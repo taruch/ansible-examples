@@ -1,0 +1,66 @@
+---
+# Example dynamic inventory configuration for a non-standard source
+# Plugin: custom_rest_api (local plugin, NOT a collection -- see inventory_plugins/custom_rest_api.py)
+#
+# Use this pattern when the system you need hosts from has no official or
+# community Ansible collection with an inventory plugin: an in-house CMDB,
+# a niche SaaS tool, a legacy asset tracker, an internal REST/GraphQL API, etc.
+# You write a small plugin once, then configure it here the same way you would
+# configure amazon.aws.aws_ec2 or netbox.netbox.nb_inventory.
+#
+# Discovery:
+#   Ansible finds `custom_rest_api` because inventory_plugins/custom_rest_api.py
+#   sits next to this file (or on an ANSIBLE_INVENTORY_PLUGINS path -- see
+#   ansible.cfg in this directory). No collection install or Galaxy publish
+#   step is needed.
+#
+# Authentication:
+#   export CUSTOM_REST_API_ENDPOINT=https://cmdb.example.com/api/v1
+#   export CUSTOM_REST_API_TOKEN=your_api_token
+
+plugin: custom_rest_api
+
+# api_endpoint and api_token also read from CUSTOM_REST_API_ENDPOINT /
+# CUSTOM_REST_API_TOKEN (see the `env:` entries in the plugin's DOCUMENTATION).
+# Uncomment to set them directly instead (use vault for the token):
+# api_endpoint: https://cmdb.example.com/api/v1
+# api_token: "{{ lookup('env', 'CUSTOM_REST_API_TOKEN') }}"
+
+# Path (relative to api_endpoint) that returns the JSON host list
+hosts_path: /hosts
+
+validate_certs: true
+timeout: 30
+
+# Set ansible_host from whatever field the API returns
+compose:
+  ansible_host: primary_ip | default(ip_address)
+  ansible_user: |
+    'ansible' if os_family | default('') == 'linux'
+    else 'Administrator' if os_family | default('') == 'windows'
+    else 'root'
+
+# Dynamic groups from API fields
+keyed_groups:
+  - key: environment | default('untagged')
+    prefix: env
+  - key: role | default('unassigned')
+    prefix: role
+  - key: datacenter | default('unknown')
+    prefix: dc
+  - key: os_family | default('unknown')
+    prefix: os
+
+# Static groups using simple boolean expressions
+groups:
+  custom_rest_api: true
+  production: environment | default('') == 'production'
+  decommissioned: status | default('') == 'decommissioned'
+
+# Caching is especially important for home-grown APIs that are rarely
+# optimized for high query volume
+cache: true
+cache_plugin: jsonfile
+cache_timeout: 300
+cache_connection: /tmp/custom_rest_api_inventory_cache
+cache_prefix: custom_rest_api

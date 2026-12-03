@@ -42,3 +42,6 @@ real secret, not be the real secret itself.
   password replacement" insight this directory reuses.
 - `../Azure_Key_Vault_examples/` — simpler single-secret lookup pattern this
   directory's standalone test playbook follows.
+- `../credentials_by_group/` — the opposite shape of problem: scoping one
+  narrow credential per inventory group to reduce blast radius, instead of
+  fitting one credential to many per-host secrets.

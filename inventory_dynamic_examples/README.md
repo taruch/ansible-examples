@@ -21,6 +21,7 @@ Dynamic inventory allows Ansible to query external systems (cloud providers, vir
 | **Nutanix AHV** | `nutanix.ncp.ntnx_vms_inventory` | [nutanix.yml](nutanix/nutanix.yml) | 60+ | Nutanix VMs with cluster, category, and resource-based groups |
 | **Red Hat Satellite** | `theforeman.foreman.foreman` | [example_source_variables.yml](satellite/example_source_variables.yml) | 10+ | Satellite/Foreman managed hosts |
 | **ServiceNow** | `servicenow.itsm.now` | [servicenow.yml](ServiceNow/servicenow.yml) | 5+ | CMDB computer inventory |
+| **Non-standard source** (custom plugin) | `custom_rest_api` (local, not a collection) | [custom_rest_api.yml](custom_rest_api/custom_rest_api.yml) | 10+ | Template for writing your own inventory plugin against an in-house CMDB or any API with no existing collection |
 
 ## Inventory Configuration Sections
 
