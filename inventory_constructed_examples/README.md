@@ -27,6 +27,49 @@ Constructed inventories are a two-step process:
                                                      └────────────────────┘
 ```
 
+## Where Constructed Inventory Gets Its Data
+
+The constructed source doesn't gather anything itself — it only reads data that
+already exists by the time it's synced. That data comes from two distinct
+places, and it's worth keeping them separate:
+
+1. **The fact cache.** Inventory plugins normally run *before* `gather_facts`,
+   so they have no access to facts at all. `ansible.builtin.constructed` is a
+   special case: it reads whatever `fact_caching` backend is configured (AAP's
+   internal per-inventory fact cache, or `jsonfile`/`redis` locally) and merges
+   those previously-cached facts in as hostvars before evaluating
+   `groups`/`keyed_groups`. This is how `ansible_distribution`,
+   `ansible_os_family`, etc. are available in `constructed_linux.yml` even
+   though the constructed source never connects to a host.
+2. **Host/group vars already on the host record.** If other inventory sources
+   on the same AAP Inventory (an AWS/NetBox/custom dynamic source, a static
+   source, manually-added hosts) have already run, their vars are already
+   attached to the shared host database for that Inventory. The constructed
+   source reads those too — it doesn't re-derive hosts, it just layers group
+   logic on top of whatever's already there. Setting `use_vars_plugins: true`
+   additionally pulls in `host_vars`/`group_vars` files from the project.
+
+### Timing and ordering
+
+Both of the above mean the constructed source has an **ordering dependency,
+not a live data-flow dependency**:
+
+- It performs a one-shot parse whenever something builds the inventory —
+  `ansible-inventory --list`, an `ansible-playbook -i constructed_linux.yml`
+  run, or an AAP inventory source sync. It reads a snapshot of the fact cache
+  and host vars at that instant and is done; it never re-evaluates afterward
+  and doesn't watch for changes.
+- Facts/vars must already exist **before** that parse happens. Run
+  `gather_facts_linux.yml` (or let the other dynamic sources sync) first,
+  *then* sync the constructed source. There's no way for a single
+  `ansible-playbook` run to gather facts and have the constructed groups from
+  that same run reflect them — the whole inventory, including constructed
+  groups, is built once before play 1 starts.
+- With `strict: false`, a host missing the fact/var a rule depends on (because
+  it hasn't been gathered/synced yet, or ever) is simply left out of that
+  group rather than causing an error — so an "empty" group is usually an
+  ordering problem, not a bug in the rule.
+
 ## Files
 
 ### Fact-Gathering Playbooks
