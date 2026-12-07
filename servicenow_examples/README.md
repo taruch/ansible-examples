@@ -7,12 +7,50 @@ End-to-end demo that registers a VM and its application service in the ServiceNo
 - ServiceNow instance with ITSM plugin
 - `servicenow.itsm` collection installed (`ansible-galaxy collection install servicenow.itsm`)
 - `ansible.windows` collection installed
-- Environment variables set for ServiceNow connectivity:
-  - `SN_HOST` — ServiceNow instance URL (e.g., `https://instance.service-now.com`)
-  - `SN_USERNAME` — ServiceNow username
-  - `SN_PASSWORD` — ServiceNow password
+- ServiceNow connectivity, provided either way:
+  - **Local/CLI testing** — environment variables:
+    - `SN_HOST` — ServiceNow instance URL (e.g., `https://instance.service-now.com`)
+    - `SN_USERNAME` — ServiceNow username
+    - `SN_PASSWORD` — ServiceNow password
+  - **Running as an AAP job template** — a `ServiceNow` credential attached to the
+    job template (see [AAP Credential Type Setup](#aap-credential-type-setup) below)
 - Windows target host with WinRM configured
 - WAR file at `../certificate_renewal_examples/tomcat_windows/files/hello.war` (built by the `demo_prep` role)
+
+## AAP Credential Type Setup
+
+AAP has no built-in ServiceNow credential type — `servicenow.itsm` modules and the
+ServiceNow inventory plugin (`../inventory_dynamic_examples/servicenow/`) both just
+read `SN_HOST` / `SN_USERNAME` / `SN_PASSWORD` from the environment, so one custom
+credential type covers both uses.
+
+Run once against the controller:
+
+```bash
+ansible-playbook setup_aap_credential.yml \
+  -e controller_host=https://aap.example.com \
+  -e controller_username=admin \
+  -e controller_password=secret \
+  -e sn_host=https://instance.service-now.com \
+  -e sn_username=svc-ansible \
+  -e sn_password=secret
+```
+
+This registers:
+
+- A **"ServiceNow" custom credential type** (`kind: cloud`) with three input
+  fields — `SN_USERNAME`, `SN_PASSWORD` (secret), `SN_HOST` — all required.
+  It injects them as both `env` and `extra_vars` so the same credential works
+  whether a job template calls `servicenow.itsm` modules directly or syncs a
+  "Sourced from a Project" ServiceNow inventory.
+- A **"ServiceNow" credential** of that type, populated with the values passed
+  in via `-e`.
+
+Attach the resulting "ServiceNow" credential to any job template that runs
+these playbooks, instead of setting `SN_HOST`/`SN_USERNAME`/`SN_PASSWORD` as
+plain-text extra vars on the template.
+
+Requires the `ansible.controller` collection (`awx.awx` on older AAP/Tower).
 
 ## Demo Story Flow
 
@@ -60,6 +98,7 @@ Detects services that are set to auto-start but are not running, then updates th
 
 | Playbook | Purpose |
 |----------|---------|
+| `setup_aap_credential.yml` | One-time: register the "ServiceNow" AAP credential type and credential |
 | `itsm_ci_create.yml` | Register a VM as a CI in the CMDB |
 | `itsm_ci_get.yml` | Query and display a CI from the CMDB |
 | `itsm_service_setup.yml` | Install Tomcat, register as a service CI, link to VM |

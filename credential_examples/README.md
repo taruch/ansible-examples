@@ -1,7 +1,26 @@
 # Credential Examples
 
 Patterns for cases where AAP's "one credential per Job Template" model doesn't
-line up with how an external secrets system is actually set up.
+line up with how an external secrets system is actually set up, plus examples
+of registering custom credential types for systems AAP has no built-in type
+for.
+
+## `setup_servicenow_credential.yml`
+
+The simple case: ServiceNow has no built-in AAP credential type, but also no
+per-host complexity -- `servicenow.itsm` modules and the ServiceNow inventory
+plugin both just read `SN_HOST` / `SN_USERNAME` / `SN_PASSWORD` from the
+environment. This one-time playbook registers a custom "ServiceNow" credential
+type with those three fields and injects them as both `env` and `extra_vars`,
+then creates a credential of that type. See `../servicenow_examples/README.md`
+for this credential attached to a real job template.
+
+Note the injector values are escaped as `"{{ '{{ SN_HOST }}' }}"` rather than
+plain `"{{ SN_HOST }}"` -- without the escaping, Ansible's own templating
+would try (and fail) to resolve `SN_HOST` as a local variable when this setup
+playbook runs. The escaped form renders to the literal string `{{ SN_HOST }}`,
+which is what needs to be stored in AAP so *it* can evaluate that template
+later, at job-run time, against the credential's actual input values.
 
 ## `per_host_cyberark_credentials.md`
 
@@ -27,16 +46,22 @@ real secret, not be the real secret itself.
 
 ## Requirements
 
-- `ansible.controller` collection (or `awx.awx`) — only for
-  `setup_aap_credential.yml`.
+- `ansible.controller` collection (or `awx.awx`) — for `setup_aap_credential.yml`
+  and `setup_servicenow_credential.yml`.
 - `cyberark.pas` collection — only for Option A
   (`set_per_host_credential_tasks.yml`).
 - No extra collection for Option B — it uses `ansible.builtin.url`, which ships
   with `ansible-core`.
 - CyberArk CCP reachable over HTTPS from wherever the lookup/module runs.
+- `servicenow.itsm` collection — only needed where the resulting ServiceNow
+  credential is actually used (see `../servicenow_examples/`), not by
+  `setup_servicenow_credential.yml` itself.
 
 ## See Also
 
+- `../servicenow_examples/README.md` — the ServiceNow credential type and
+  credential from `setup_servicenow_credential.yml` used end-to-end in a job
+  template.
 - `../windows_examples/wsman_mapping_credential_options.md` — the analogous
   per-host-credential problem for Windows WinRM, and the "indirection, not
   password replacement" insight this directory reuses.
