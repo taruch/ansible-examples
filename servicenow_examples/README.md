@@ -109,6 +109,63 @@ This is the same credential type documented in
 `../inventory_dynamic_examples/servicenow/README.txt` for the ServiceNow
 inventory source — create it once and reuse it for both.
 
+## Required Permissions
+
+The credential above only covers *authentication*. The account it
+authenticates as also needs *authorization* on each side — least privilege,
+not an admin account on either platform.
+
+### AAP → ServiceNow (playbooks in this directory)
+
+The ServiceNow account behind `SN_USERNAME`/`SN_PASSWORD` (or an OAuth 2.0
+app endpoint, if you authenticate that way instead) needs:
+
+- **CMDB** (`itsm_ci_create*.yml`, `itsm_ci_get.yml`, `itsm_service_setup.yml`):
+  `cmdb_read` for inventory/lookup use, plus read/write ACLs on the CI tables
+  being written — `cmdb_ci`, `cmdb_rel_ci`, and the specific CI type tables
+  used here (`cmdb_ci_vmware_instance`, `cmdb_ci_service`).
+- **Incidents** (`incident_enrichment*.yml`): `sn_incident_read` /
+  `sn_incident_write` / `sn_incident_create`, or the broader `itil` role if
+  granular roles aren't set up in your instance.
+- **Change Requests** (`schedule_create.yml`): `sn_change_read` (this
+  playbook only reads the Change Request's start date via
+  `change_request_info`; add `sn_change_write`/`sn_change_create` if you
+  extend it to also update the CR).
+- **Table API access** for whichever tables the above touch — either the
+  `rest_api_explorer` role or explicit per-table ACLs for the `GET`/`POST`/
+  `PUT` operations the modules perform.
+- If you use the `servicenow.itsm.problem` module, the "API for Red Hat
+  Ansible Certified Content Collection" app from the ServiceNow Store may be
+  required for full Problem API support, and may define its own role.
+
+### ServiceNow → AAP (not used by this directory, but common in the same integration)
+
+If ServiceNow instead launches AAP job templates (e.g. via the Ansible Spoke
+in IntegrationHub, or Event-Driven Ansible), the account/token ServiceNow
+authenticates with needs AAP-side RBAC permissions:
+
+- **Execute** on the specific job template(s) ServiceNow is allowed to
+  launch (not a blanket admin role).
+- **Use** on the inventory, if ServiceNow selects or overrides inventory at
+  launch time.
+- Read access to job status/output if ServiceNow polls or reports on run
+  results.
+- Authenticate via an AAP **OAuth 2.0 Application** (Client ID/Secret) rather
+  than a personal username/password — this is the recommended method. A
+  `write` scope is needed to launch jobs; `read` is enough for status-only
+  polling.
+
+### Key considerations
+
+- **Principle of least privilege** — scope roles/ACLs/RBAC to exactly the
+  tables and job templates this integration touches, not `itil`/admin by
+  default.
+- **Dedicated integration accounts** — create a service account on each side
+  specifically for this integration, separate from any human user, for
+  auditability.
+- **Test with the real (restricted) account**, not an admin account, so
+  permission gaps surface before production use.
+
 ## 1. CMDB: Configuration Item Management
 
 Register hosts and the services running on them as Configuration Items (CIs)
