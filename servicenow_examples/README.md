@@ -1,12 +1,17 @@
-# ServiceNow CMDB Demo Playbooks
+# ServiceNow ITSM Examples
 
-End-to-end demo that registers a VM and its application service in the ServiceNow CMDB, then uses incident enrichment to automatically report failed services.
+Playbooks demonstrating three separate ServiceNow ITSM integrations:
+**CMDB** configuration item management, **Incident** enrichment, and
+**Change Request** scheduling in AAP. They share a common connection pattern
+(`SN_HOST`/`SN_USERNAME`/`SN_PASSWORD`, via the `servicenow.itsm` collection)
+but are otherwise independent — use whichever playbooks match the ITSM
+process you're integrating with.
 
 ## Prerequisites
 
 - ServiceNow instance with ITSM plugin
 - `servicenow.itsm` collection installed (`ansible-galaxy collection install servicenow.itsm`)
-- `ansible.windows` collection installed
+- `ansible.windows` collection installed (only needed for the Windows-targeted playbooks)
 - ServiceNow connectivity, provided either way:
   - **Local/CLI testing** — environment variables:
     - `SN_HOST` — ServiceNow instance URL (e.g., `https://instance.service-now.com`)
@@ -14,8 +19,9 @@ End-to-end demo that registers a VM and its application service in the ServiceNo
     - `SN_PASSWORD` — ServiceNow password
   - **Running as an AAP job template** — a `ServiceNow` credential attached to the
     job template (see [AAP Credential Type Setup](#aap-credential-type-setup) below)
-- Windows target host with WinRM configured
-- WAR file at `../certificate_renewal_examples/tomcat_windows/files/hello.war` (built by the `demo_prep` role)
+- `hosts` in this directory is a sample static inventory for local testing —
+  point `-i hosts` at your own targets or replace `_hosts` with a group/host
+  from your own inventory
 
 ## AAP Credential Type Setup
 
@@ -52,7 +58,59 @@ plain-text extra vars on the template.
 
 Requires the `ansible.controller` collection (`awx.awx` on older AAP/Tower).
 
-## Demo Story Flow
+## 1. CMDB: Configuration Item Management
+
+Register hosts and the services running on them as Configuration Items (CIs)
+in the CMDB, and keep them updated.
+
+- `itsm_ci_create.yml` — gathers facts inline (facts + packages + services +
+  an example custom fact), checks whether a `cmdb_ci_vmware_instance` CI
+  already exists for the host (by `ansible_fqdn`), and creates or updates it.
+  This is the current/maintained version.
+- `itsm_ci_create_orig.yml` — an earlier, VMware-hypervisor-facts-based
+  version of the same playbook (keys off a `vm_name` var and `new_vm_info`
+  hypervisor facts instead of guest-gathered `ansible_facts`). Kept for
+  reference; prefer `itsm_ci_create.yml` for new work.
+- `itsm_ci_create_facts_linux.yml` / `itsm_ci_create_facts_windows.yml` —
+  standalone fact-gathering playbooks covering the same data
+  `itsm_ci_create.yml` gathers inline (including the installed-software list
+  on Windows). Useful as a separate AAP job template with **Use Fact Cache**
+  enabled if you want fact gathering decoupled from CI creation/update.
+- `itsm_ci_get.yml` — looks up and debug-prints an existing CI by name; handy
+  for checking what a previous create/update actually wrote.
+- `itsm_service_setup.yml` — installs Tomcat (via the
+  `tomcat_windows_install` role), registers it as a `cmdb_ci_service` CI, and
+  creates a "Runs on" relationship to the VM CI.
+
+## 2. Incident Enrichment
+
+Automatically add diagnostic detail to an existing ServiceNow incident.
+
+- `incident_enrichment.yml` — detects services that are set to auto-start but
+  aren't running (Linux via `service_facts`, Windows via
+  `win_service_info`) and appends the findings to the incident's work notes.
+  Assumes the failure already happened and an incident already exists.
+- `incident_enrichment_w_install.yml` — a self-contained variant that also
+  *causes* the failure first (installs and kills `httpd` on Linux, installs
+  and stops IIS on Windows) before enriching, useful for a demo where you
+  don't want to pre-stage a broken service.
+- `simulate_failure.yml` — stops the `Tomcat10` Windows service only, to pair
+  with `incident_enrichment.yml` in the Tomcat-specific demo flow below.
+
+## 3. Change Request Scheduling
+
+- `schedule_create.yml` — looks up a Change Request's approved start date via
+  `servicenow.itsm.change_request_info`, then creates (or deletes) an AAP
+  schedule for a named job template (default: `Mark ServiceNow Change
+  Request as Implementing`) to fire at that time, via
+  `ansible.controller.schedule`. Requires the `ansible.controller` collection
+  and `-e change_number=CHG0000015 -e _change_number=CHG0000015` (or edit the
+  `vars:` block) when run.
+
+## Demo Story Flow (CMDB + Incident, Tomcat-specific)
+
+One concrete, end-to-end walkthrough combining use cases 1 and 2 above,
+targeting a Windows host running Tomcat:
 
 ### Step 1: Register the VM in the CMDB
 
@@ -60,19 +118,15 @@ Requires the `ansible.controller` collection (`awx.awx` on older AAP/Tower).
 ansible-playbook itsm_ci_create.yml -e _hosts=aws_win1
 ```
 
-Gathers facts from the target host and creates (or updates) a VM Configuration Item in the `cmdb_ci_vm_instance` table.
-
 ### Step 2: Install Tomcat and register the service in the CMDB
 
 ```bash
 ansible-playbook itsm_service_setup.yml -e _hosts=aws_win1
 ```
 
-- Installs Java (Temurin JDK 21) and Apache Tomcat 10 via the `tomcat_windows_install` role
-- Deploys a sample web application
-- Sets the Tomcat service to auto-start
-- Creates a `cmdb_ci_service` CI for Tomcat in ServiceNow
-- Creates a "Runs on" relationship between the service CI and the VM CI
+Requires the WAR file at
+`../certificate_renewal_examples/tomcat_windows/files/hello.war` (built by
+the `demo_prep` role) and a Windows target host with WinRM configured.
 
 ### Step 3: Simulate a service failure
 
@@ -80,11 +134,10 @@ ansible-playbook itsm_service_setup.yml -e _hosts=aws_win1
 ansible-playbook simulate_failure.yml -e _hosts=aws_win1
 ```
 
-Stops the Tomcat10 Windows service, simulating an outage.
-
 ### Step 4: Create an incident in ServiceNow
 
-Manually create an incident in the ServiceNow UI, referencing the Tomcat service. Note the incident number (e.g., `INC0010042`).
+Manually create an incident in the ServiceNow UI, referencing the Tomcat
+service. Note the incident number (e.g., `INC0010042`).
 
 ### Step 5: Enrich the incident with failed service details
 
@@ -92,16 +145,20 @@ Manually create an incident in the ServiceNow UI, referencing the Tomcat service
 ansible-playbook incident_enrichment.yml -e _hosts=aws_win1 -e req_number=INC0010042
 ```
 
-Detects services that are set to auto-start but are not running, then updates the incident's work notes with the findings.
-
 ## Playbook Reference
 
-| Playbook | Purpose |
-|----------|---------|
-| `setup_aap_credential.yml` | One-time: register the "ServiceNow" AAP credential type and credential |
-| `itsm_ci_create.yml` | Register a VM as a CI in the CMDB |
-| `itsm_ci_get.yml` | Query and display a CI from the CMDB |
-| `itsm_service_setup.yml` | Install Tomcat, register as a service CI, link to VM |
-| `simulate_failure.yml` | Stop Tomcat to simulate an outage |
-| `incident_enrichment.yml` | Detect failed services and enrich a ServiceNow incident |
-| `schedule_create.yml` | Create Ansible Controller schedules for Change Requests |
+| Playbook | Use Case | Purpose |
+|----------|----------|---------|
+| `setup_aap_credential.yml` | Shared | One-time: register the "ServiceNow" AAP credential type and credential |
+| `itsm_ci_create.yml` | CMDB | Create/update a VM CI (current version) |
+| `itsm_ci_create_orig.yml` | CMDB | Earlier VMware-facts-based version, kept for reference |
+| `itsm_ci_create_facts_linux.yml` | CMDB | Standalone Linux fact-gathering, decoupled from CI create/update |
+| `itsm_ci_create_facts_windows.yml` | CMDB | Standalone Windows fact-gathering, decoupled from CI create/update |
+| `itsm_ci_get.yml` | CMDB | Query and display a CI from the CMDB |
+| `itsm_service_setup.yml` | CMDB | Install Tomcat, register as a service CI, link to VM |
+| `incident_enrichment.yml` | Incident | Detect failed services and enrich an existing ServiceNow incident |
+| `incident_enrichment_w_install.yml` | Incident | Self-contained: causes a service failure, then enriches |
+| `simulate_failure.yml` | Incident | Stop the Tomcat10 Windows service to simulate an outage |
+| `schedule_create.yml` | Change | Create/delete an AAP schedule tied to a Change Request's start date |
+| `ansible-navigator.yml` | Supporting | `ansible-navigator` execution-environment settings for this directory |
+| `hosts` | Supporting | Sample static inventory for local testing |
