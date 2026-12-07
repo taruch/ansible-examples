@@ -58,6 +58,57 @@ plain-text extra vars on the template.
 
 Requires the `ansible.controller` collection (`awx.awx` on older AAP/Tower).
 
+### Doing it manually in the AAP UI
+
+If you'd rather not run the playbook, create the same credential type by hand:
+
+**Controller → Credential Types → Add**
+
+| Field | Value |
+|-------|-------|
+| Name | `ServiceNow` |
+| Kind | Cloud |
+
+Input configuration:
+
+```yaml
+fields:
+  - id: SN_USERNAME
+    type: string
+    label: Username
+  - id: SN_PASSWORD
+    type: string
+    label: Password
+    secret: true
+  - id: SN_HOST
+    type: string
+    label: Snow Host
+required:
+  - SN_USERNAME
+  - SN_PASSWORD
+  - SN_HOST
+```
+
+Injector configuration:
+
+```yaml
+env:
+  SN_HOST: '{{ SN_HOST }}'
+  SN_PASSWORD: '{{ SN_PASSWORD }}'
+  SN_USERNAME: '{{ SN_USERNAME }}'
+extra_vars:
+  SN_HOST: '{{ SN_HOST }}'
+  SN_PASSWORD: '{{ SN_PASSWORD }}'
+  SN_USERNAME: '{{ SN_USERNAME }}'
+```
+
+Then **Controller → Credentials → Add**, pick credential type `ServiceNow`,
+and fill in your instance's `SN_HOST` / `SN_USERNAME` / `SN_PASSWORD`.
+
+This is the same credential type documented in
+`../inventory_dynamic_examples/servicenow/README.txt` for the ServiceNow
+inventory source — create it once and reuse it for both.
+
 ## 1. CMDB: Configuration Item Management
 
 Register hosts and the services running on them as Configuration Items (CIs)

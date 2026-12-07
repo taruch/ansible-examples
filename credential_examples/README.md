@@ -22,6 +22,10 @@ playbook runs. The escaped form renders to the literal string `{{ SN_HOST }}`,
 which is what needs to be stored in AAP so *it* can evaluate that template
 later, at job-run time, against the credential's actual input values.
 
+For the raw Input/Injector configuration (if you'd rather create the
+credential type by hand in the AAP UI instead of running the playbook), see
+"Doing it manually in the AAP UI" in `../servicenow_examples/README.md`.
+
 ## `per_host_cyberark_credentials.md`
 
 CyberArk is often configured with one vaulted account **per target host**, but an
