@@ -1,0 +1,3 @@
+---
+# Intentionally empty: bad_role_example restarts the service inline in
+# tasks/main.yml instead of using a handler. See good_role_example/handlers.

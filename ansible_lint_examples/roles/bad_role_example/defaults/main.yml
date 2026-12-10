@@ -1,0 +1,8 @@
+---
+# var-naming[no-role-prefix]: role variables should be prefixed with the
+# role name so they can't silently collide with another role's variables
+# when both are used in the same play.
+package_names:
+  - httpd
+  - mod_ssl
+service_name: httpd

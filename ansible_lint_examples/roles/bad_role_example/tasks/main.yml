@@ -1,0 +1,16 @@
+---
+- name: Install required packages
+  ansible.builtin.package:
+    name: "{{ item }}"
+    state: present
+  loop: "{{ package_names }}"
+  # loop-var-prefix[missing]: no loop_control.loop_var set, so this role's
+  # `item` can shadow (or be shadowed by) an outer loop in the calling playbook
+
+- name: Enable and start service
+  ansible.builtin.service:
+    name: "{{ service_name }}"
+    state: started
+    enabled: true
+  # restarting this service on change belongs in a handler, not a second
+  # task gated with `when: result.changed` (see good_role_example)

@@ -1,0 +1,19 @@
+---
+galaxy_info:
+  author: Ansible Examples Contributors
+  description: Installs and manages a single service, demonstrating ansible-lint-clean role conventions.
+  company: Red Hat
+  license: GPL-2.0-or-later
+  min_ansible_version: "2.14"
+
+  platforms:
+    - name: EL
+      versions:
+        - "8"
+        - "9"
+
+  galaxy_tags:
+    - lint
+    - example
+
+dependencies: []

@@ -1,0 +1,15 @@
+---
+- name: Install required packages
+  ansible.builtin.package:
+    name: "{{ good_role_example_item }}"
+    state: present
+  loop: "{{ good_role_example_package_names }}"
+  loop_control:
+    loop_var: good_role_example_item  # loop-var-prefix: namespaced, can't collide
+
+- name: Enable and start service
+  ansible.builtin.service:
+    name: "{{ good_role_example_service_name }}"
+    state: started
+    enabled: true
+  notify: Restart good_role_example service

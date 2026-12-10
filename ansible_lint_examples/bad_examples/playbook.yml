@@ -1,0 +1,62 @@
+---
+# Everything in this file is intentionally wrong. Each task is annotated with
+# the ansible-lint rule ID it triggers so you can map violation -> fix.
+# Compare against good_examples/playbook.yml for the corrected version.
+#
+#   ansible-lint -c ../.ansible-lint playbook.yml
+#
+- hosts: all  # custom_rules/no_hosts_all.py: destructive/unscoped targeting
+  become: yes
+  vars:
+    myPackageName: httpd  # var-naming[pattern]: must be snake_case
+    Deploy_Env: prod      # var-naming[pattern]: must be lowercase
+
+  tasks:
+    - yum:  # fqcn[action-core]: use ansible.builtin.yum
+        name: "{{ myPackageName }}"
+        state: latest  # package-latest: pins nothing, result varies between runs
+
+    - name: configure httpd
+      template:  # fqcn[action-core]: use ansible.builtin.template
+        src: httpd.conf.j2
+        dest: /etc/httpd/conf/httpd.conf
+      # risky-file-permissions: no `mode:` set, result depends on umask
+
+    - name: Write deploy marker
+      copy:
+        content: "deployed {{Deploy_Env}}\n"  # jinja[spacing]: needs {{ Deploy_Env }}
+        dest: /opt/app/.deployed
+        mode: "0644"
+
+    - command: chdir=/opt/app ./migrate.sh  # no-free-form: use args/chdir keys, not k=v string
+      ignore_errors: true  # ignore-errors: swallows real failures, use failed_when instead
+
+    - name: Build release bundle
+      shell: tar cf - ./dist | gzip > release.tar.gz  # risky-shell-pipe: missing pipefail
+      # no-changed-when: shell always reports changed, even on a no-op rerun
+
+    - name: restart httpd if config changed
+      command: systemctl restart httpd
+      when: true
+      # no-handler: a conditional restart like this belongs in a handler
+      # notified by the template task above, not a standalone task
+
+    - name: Skip SELinux relabel on old hosts
+      command: restorecon -R /opt/app
+      when: ansible_distribution_major_version == "6"
+      # literal-compare below shows the more common form of this mistake
+      changed_when: false
+
+    - name: Only run on canary boxes
+      debug:
+        msg: "canary deploy"
+      when: is_canary == True  # literal-compare: use `when: is_canary`
+
+    - name: Reload systemd the old way
+      local_action: command systemctl daemon-reload  # deprecated-local-action
+
+    - with_items: app_users  # deprecated-bare-vars: must be "{{ app_users }}"
+      name: Create app users
+      user:
+        name: "{{ item }}"
+        state: present

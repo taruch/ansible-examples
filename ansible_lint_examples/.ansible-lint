@@ -1,0 +1,53 @@
+---
+# Example strict/production ansible-lint config for this directory.
+#
+# Run from inside ansible_lint_examples/:
+#   ansible-lint -c .ansible-lint good_examples/ roles/good_role_example/
+#
+# bad_examples/ and roles/bad_role_example/ are excluded below, the way a
+# real project excludes a known-bad fixture or vendored code. exclude_paths
+# only blocks a *directory* argument that matches an excluded path -- an
+# individual file inside it still gets linted when you name it explicitly:
+#   ansible-lint -c .ansible-lint bad_examples/playbook.yml   # linted (36 failures)
+#   ansible-lint -c .ansible-lint bad_examples/                # skipped (exclude_paths)
+
+profile: production
+
+# Pull in the custom rule(s) shipped alongside this example set, in
+# addition to (not instead of) ansible-lint's built-in rules. Forgetting
+# `use_default_rules: true` here silently disables every built-in rule --
+# ansible-lint then only runs what's in `rulesdir`.
+rulesdir:
+  - custom_rules/
+use_default_rules: true
+
+# Require loop_var names inside roles to be namespaced per-role, so a
+# role's `loop`/`with_*` can't clash with one in the calling playbook.
+loop_var_prefix: "{role}_"
+
+# NOTE: newer ansible-lint releases (the repo currently has 6.22.2
+# installed) add `var_naming.check_var_naming_role_prefix: true`, which
+# requires every role variable to start with the role's name. If you
+# upgrade ansible-lint, turn that on too -- it's what roles/good_role_example
+# follows by convention even though this version can't enforce it.
+
+exclude_paths:
+  - bad_examples/
+  - roles/bad_role_example/
+  - .cache/
+
+# good_examples/playbook.yml deliberately leaves `target_hosts` required
+# with no default (see README "Beyond ansible-lint"), so static analysis
+# has nothing to resolve `{{ target_hosts }}` with. Give lint a throwaway
+# value purely so it can validate the rest of the play; this has no effect
+# on a real ansible-playbook run, which still requires -e target_hosts=...
+extra_vars:
+  target_hosts: demo_group
+
+# These are legitimate ansible-lint rules but are opt-in / experimental
+# upstream. Enabling them is itself a best-practice choice worth calling
+# out explicitly rather than relying on silent defaults.
+enable_list:
+  - no-log-password
+  - empty-string-compare
+  - no-same-owner

@@ -1,0 +1,78 @@
+---
+# Corrected counterpart to bad_examples/playbook.yml. Passes the strict
+# config in ../.ansible-lint (profile: production + custom_rules/).
+#
+#   ansible-lint -c ../.ansible-lint playbook.yml
+#
+- name: Deploy application release
+  hosts: "{{ target_hosts }}"  # fails safe: no default, so a caller who
+  # forgets -e target_hosts=... gets an "undefined variable" error instead
+  # of silently running against every host in inventory. See README
+  # "Beyond ansible-lint" for why `default('')` looks safer but actually
+  # trips ansible-lint's syntax-check rule.
+  become: true
+
+  vars:
+    app_package_name: httpd        # var-naming: snake_case
+    deploy_env: prod               # var-naming: lowercase
+
+  tasks:
+    - name: Install httpd
+      ansible.builtin.yum:
+        name: "{{ app_package_name }}"
+        state: present              # package-latest: pin a version or use "present"
+
+    - name: Configure httpd
+      ansible.builtin.template:
+        src: httpd.conf.j2
+        dest: /etc/httpd/conf/httpd.conf
+        mode: "0644"                 # risky-file-permissions: explicit mode
+      notify: Restart httpd          # no-handler: state change -> handler, not a task
+
+    - name: Write deploy marker
+      ansible.builtin.copy:
+        content: "deployed {{ deploy_env }}\n"   # jinja[spacing]: spaces inside braces
+        dest: /opt/app/.deployed
+        mode: "0644"
+
+    - name: Run database migration
+      ansible.builtin.command: ./migrate.sh
+      args:
+        chdir: /opt/app              # no-free-form: args as real keys
+      register: migrate_result
+      changed_when: "'Nothing to migrate' not in migrate_result.stdout"
+      failed_when:                   # ignore-errors: name the acceptable failure condition
+        - migrate_result.rc != 0
+        - "'already applied' not in migrate_result.stderr"
+
+    - name: Build release bundle
+      ansible.builtin.shell:
+        cmd: set -o pipefail && tar cf - ./dist | gzip > release.tar.gz   # risky-shell-pipe
+        executable: /bin/bash
+      changed_when: true              # no-changed-when: explicit, since this always writes a new archive
+
+    - name: Relabel SELinux context on legacy hosts
+      ansible.builtin.command: restorecon -R /opt/app
+      when: ansible_distribution_major_version == "6"
+      changed_when: false             # restorecon doesn't report changed status itself
+
+    - name: Run canary-only smoke test
+      ansible.builtin.debug:
+        msg: "canary deploy"
+      when: is_canary | bool          # literal-compare: no == True/False
+
+    - name: Reload systemd unit files
+      ansible.builtin.systemd:
+        daemon_reload: true           # deprecated-local-action: use the module directly
+
+    - name: Create app users
+      ansible.builtin.user:
+        name: "{{ item }}"
+        state: present
+      loop: "{{ app_users }}"         # deprecated-bare-vars: always wrap in {{ }}
+
+  handlers:
+    - name: Restart httpd
+      ansible.builtin.systemd:
+        name: httpd
+        state: restarted

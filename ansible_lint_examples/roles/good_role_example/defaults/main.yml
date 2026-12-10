@@ -1,0 +1,7 @@
+---
+# var-naming: every variable is prefixed with the role name, so it can't
+# collide with another role's defaults/vars/facts in the same play.
+good_role_example_package_names:
+  - httpd
+  - mod_ssl
+good_role_example_service_name: httpd
