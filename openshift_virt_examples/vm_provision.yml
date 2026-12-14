@@ -69,6 +69,17 @@
                 ssh_authorized_keys:
                   - {{ ssh_authorized_key | trim }}
 
+    # Each agency gets its own namespace; create it on the agency's first build.
+    - name: Ensure agency namespace {{ vm_namespace_target }} exists
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ vm_namespace_target }}"
+            labels: "{{ {ocpv_label_prefix ~ '/agency': std_agency.code} }}"
+
     - name: Create VirtualMachine {{ vm_namespace_target ~ '/' ~ new_vm_name }}
       kubernetes.core.k8s:
         state: present
