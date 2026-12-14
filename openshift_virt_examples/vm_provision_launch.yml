@@ -1,0 +1,50 @@
+---
+# Launches the "OCP Virt | Build | Provision VM" workflow and waits for it to finish.
+#
+# The self-service automation portal syncs job templates only, not workflow job templates, so
+# this job template gives the portal a way to run the full build (Create VM plus post-deploy).
+# It has the same survey as the workflow and passes the answers through.
+# Needs a "Red Hat Ansible Automation Platform" credential (injects CONTROLLER_* env vars).
+- name: OpenShift Virt | Launch the Provision VM workflow
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    provision_workflow: "OCP Virt | Build | Provision VM"
+    provision_workflow_org: "Default"
+    provision_timeout: 3600       # seconds
+    # The workflow's survey questions. Its survey rejects any other variable.
+    _survey_vars:
+      - vm_agency
+      - vm_role
+      - vm_environment
+      - vm_location
+      - vm_billing
+      - os_image
+      - vm_size
+      - root_disk_gib
+      - ssh_authorized_key
+
+  tasks:
+    # Skip blank answers so the workflow's own defaults apply (a blank integer fails survey
+    # validation).
+    - name: Collect the survey answers
+      ansible.builtin.set_fact:
+        _answers: "{{ _answers | default({}) | combine({item: lookup('ansible.builtin.vars', item)}) }}"
+      loop: "{{ _survey_vars }}"
+      when: lookup('ansible.builtin.vars', item, default='') | string | trim | length > 0
+
+    - name: Launch the workflow and wait for it
+      ansible.controller.workflow_launch:
+        workflow_template: "{{ provision_workflow }}"
+        organization: "{{ provision_workflow_org }}"
+        extra_vars: "{{ _answers }}"
+        wait: true
+        timeout: "{{ provision_timeout | int }}"
+      register: _wf
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: >-
+          Workflow job {{ _wf.id }} finished with status '{{ _wf.status }}'.
+          Details: {{ lookup('ansible.builtin.env', 'CONTROLLER_HOST') | regex_replace('/+$', '') }}/execution/jobs/workflow/{{ _wf.id }}/output

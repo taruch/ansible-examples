@@ -33,14 +33,26 @@ because AAP workflows can't branch on a variable.
 
 All standards live in `vars/standards.yml`: agencies, roles, environments, locations, OS images,
 domains, networks and activation keys. To change the convention, edit that file and keep the
-workflow survey choices in `setup.yml` matching its keys.
+survey choices in `setup.yml` (`_build_survey`) matching its keys.
+
+**Other ways to launch a build.** The workflow, `Create VM` and the portal launcher below all use
+the same survey (`_build_survey` in `setup.yml`).
+- **Self-service automation portal.** The portal syncs job templates only, not workflows, so the
+  workflow doesn't appear there. Use `OCP Virt | Build | Provision VM (Portal)`
+  (`vm_provision_launch.yml`) instead. It launches the workflow with the survey answers and waits
+  for it, failing if the workflow fails. The workflow runs as the user in the AAP credential, so
+  anyone who can run the launcher can run a build.
+- **Create VM on its own.** `OCP Virt | Build | Create VM` can be launched directly. It builds the
+  VM but skips post-deploy (domain join or Satellite registration). It also prompts for extra
+  vars, which override anything, including `vars/standards.yml`.
 
 **Inventory.** The templates use the *OCP Virt VMs* inventory, synced from
 `inventory.kubevirt.yml`. That source covers the agency namespaces and creates a group per tag
 value (`agency_dot`, `role_web`, `environment_d`, `billing_...`). It syncs whenever a template
 using it launches, so a VM appears in AAP as soon as the workflow's post-deploy nodes start. If you
-add an agency or change `ocpv_label_prefix`, update `inventory.kubevirt.yml` too. The plugin lists
-running VMs, so a stopped VM (like an unstarted clone) appears once it's started.
+add an agency or change `ocpv_label_prefix`, update `inventory.kubevirt.yml` too. Stopped VMs
+(like an unstarted clone) are listed as hosts. The tag groups and the connection address come from
+the running instance, so a stopped VM only gets them after it starts and the inventory syncs again.
 
 **Networking and reachability.** Post-deploy needs AAP to connect to the VM over SSH or WinRM.
 - **Bridged VLAN** (set an environment's `network` to a NetworkAttachmentDefinition like

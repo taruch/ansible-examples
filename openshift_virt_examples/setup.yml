@@ -71,6 +71,62 @@ _jt_common: &jt_common
   credentials:
     - "{{ openshift_credential }}"
 
+# Build survey, shared by the Create VM template and the Provision workflow.
+_build_survey: &build_survey
+  name: ""
+  description: ""
+  spec:
+    - question_name: "Agency"
+      question_description: "Sets the name prefix, namespace and AD domain."
+      type: multiplechoice
+      variable: vm_agency
+      choices: ["DOT", "DOR", "DHS"]
+      required: true
+    - question_name: "Server role"
+      type: multiplechoice
+      variable: vm_role
+      choices: ["Web", "Application", "Database", "File"]
+      required: true
+    - question_name: "Environment"
+      question_description: "Sets the network (VLAN) and Satellite activation key."
+      type: multiplechoice
+      variable: vm_environment
+      choices: ["Production", "Test", "Development"]
+      required: true
+    - question_name: "Location"
+      type: multiplechoice
+      variable: vm_location
+      choices: ["DC1", "DC2"]
+      required: true
+    - question_name: "Responsible billing"
+      question_description: "Cost center / billing code. Stored as a tag."
+      type: text
+      variable: vm_billing
+      required: true
+      max: 200
+    - question_name: "Operating system"
+      type: multiplechoice
+      variable: os_image
+      choices: ["RHEL 9", "Windows Server 2022"]
+      required: true
+    - question_name: "Size"
+      type: multiplechoice
+      variable: vm_size
+      choices: ["u1.small", "u1.medium", "u1.large", "u1.xlarge"]
+      default: "u1.medium"
+      required: true
+    - question_name: "Root disk (GiB)"
+      question_description: "Blank = OS default."
+      type: integer
+      variable: root_disk_gib
+      min: 20
+      max: 2048
+      required: false
+    - question_name: "SSH public key (Linux)"
+      type: textarea
+      variable: ssh_authorized_key
+      required: false
+
 # ---------------------------------------------------------------------------
 # Project
 # ---------------------------------------------------------------------------
@@ -460,11 +516,30 @@ controller_templates:
           default: "yes"
           required: true
 
-  # ---- Provisioning (run through the workflow below, not directly) ----
+  # ---- Provisioning ----
+  # Create VM has the same survey as the Provision workflow, so it can be launched on its own
+  # (without post-deploy). Prompted extra vars override anything else, including vars/standards.yml.
   - <<: *jt_common
     name: "OCP Virt | Build | Create VM"
-    description: "Create a VM with a standard name, tags, and bridged network. Launched by the Provision workflow."
+    description: "Create a VM with a standard name, tags, and network. Launched by the Provision workflow or on its own."
     playbook: "openshift_virt_examples/vm_provision.yml"
+    ask_variables_on_launch: true
+    survey_enabled: true
+    survey_spec: *build_survey
+
+  # The automation portal syncs job templates only, so this launches the Provision workflow for
+  # it. Same survey; the answers go to the workflow. The workflow runs as the AAP credential's
+  # user, so anyone who can run this template can run the workflow.
+  - <<: *jt_base
+    name: "OCP Virt | Build | Provision VM (Portal)"
+    description: "Runs the 'OCP Virt | Build | Provision VM' workflow and waits for it. For the automation portal."
+    playbook: "openshift_virt_examples/vm_provision_launch.yml"
+    credentials:
+      - "{{ aap_credential }}"
+    extra_vars:
+      provision_workflow_org: "{{ target_organization }}"
+    survey_enabled: true
+    survey_spec: *build_survey
 
   - <<: *jt_base
     name: "OCP Virt | Build | Post-Deploy Linux"
@@ -491,60 +566,7 @@ controller_workflows:
     labels:
       - openshift-virt
     survey_enabled: true
-    survey_spec:
-      name: ""
-      description: ""
-      spec:
-        - question_name: "Agency"
-          question_description: "Sets the name prefix, namespace and AD domain."
-          type: multiplechoice
-          variable: vm_agency
-          choices: ["DOT", "DOR", "DHS"]
-          required: true
-        - question_name: "Server role"
-          type: multiplechoice
-          variable: vm_role
-          choices: ["Web", "Application", "Database", "File"]
-          required: true
-        - question_name: "Environment"
-          question_description: "Sets the network (VLAN) and Satellite activation key."
-          type: multiplechoice
-          variable: vm_environment
-          choices: ["Production", "Test", "Development"]
-          required: true
-        - question_name: "Location"
-          type: multiplechoice
-          variable: vm_location
-          choices: ["DC1", "DC2"]
-          required: true
-        - question_name: "Responsible billing"
-          question_description: "Cost center / billing code. Stored as a tag."
-          type: text
-          variable: vm_billing
-          required: true
-          max: 200
-        - question_name: "Operating system"
-          type: multiplechoice
-          variable: os_image
-          choices: ["RHEL 9", "Windows Server 2022"]
-          required: true
-        - question_name: "Size"
-          type: multiplechoice
-          variable: vm_size
-          choices: ["u1.small", "u1.medium", "u1.large", "u1.xlarge"]
-          default: "u1.medium"
-          required: true
-        - question_name: "Root disk (GiB)"
-          question_description: "Blank = OS default."
-          type: integer
-          variable: root_disk_gib
-          min: 20
-          max: 2048
-          required: false
-        - question_name: "SSH public key (Linux)"
-          type: textarea
-          variable: ssh_authorized_key
-          required: false
+    survey_spec: *build_survey
     simplified_workflow_nodes:
       - identifier: Create VM
         unified_job_template: "OCP Virt | Build | Create VM"
