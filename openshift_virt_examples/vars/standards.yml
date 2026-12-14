@@ -1,0 +1,95 @@
+---
+# Placeholder organizational standards. Everything the provisioning workflow derives
+# (VM name, labels, namespace, network, AD domain, Satellite key) comes from this file.
+# Survey choices in setup.yml must match the keys below.
+
+# Name pattern tokens: {AGENCY} {ROLE} {ENV} {LOCATION} {SEQ}
+# {SEQ} becomes the next unused number, zero-padded to ocpv_name_seq_digits.
+ocpv_name_pattern: "{AGENCY}{ROLE}{ENV}{SEQ}"
+ocpv_name_seq_digits: 3
+ocpv_name_max_length_windows: 15  # NetBIOS limit
+
+# Prefix for VM labels (tags). Use a domain the customer owns.
+ocpv_label_prefix: "vm.example.gov"
+
+ocpv_agencies:
+  DOT:
+    code: dot
+    description: Department of Transportation
+    namespace: vms-dot
+    ad_domain: dot.example.gov
+    ad_ou: "OU=Servers,DC=dot,DC=example,DC=gov"
+    ad_dc: dc01.dot.example.gov
+  DOR:
+    code: dor
+    description: Department of Revenue
+    namespace: vms-dor
+    ad_domain: dor.example.gov
+    ad_ou: "OU=Servers,DC=dor,DC=example,DC=gov"
+    ad_dc: dc01.dor.example.gov
+  DHS:
+    code: dhs
+    description: Department of Human Services
+    namespace: vms-dhs
+    ad_domain: dhs.example.gov
+    ad_ou: "OU=Servers,DC=dhs,DC=example,DC=gov"
+    ad_dc: dc01.dhs.example.gov
+
+ocpv_roles:
+  Web:
+    code: web
+    linux_packages: [httpd]
+  Application:
+    code: app
+    linux_packages: [java-21-openjdk-headless]
+  Database:
+    code: db
+    linux_packages: [postgresql-server]
+  File:
+    code: fs
+    linux_packages: [nfs-utils]
+
+ocpv_environments:
+  Production:
+    code: p
+    # "pod" = cluster pod network (reachable from AAP only if AAP runs in this cluster);
+    # "namespace/name" = bridged VLAN NetworkAttachmentDefinition, e.g. default/vlan-prod
+    network: pod
+    satellite_activation_key: rhel-prod
+  Test:
+    code: t
+    network: pod
+    satellite_activation_key: rhel-test
+  Development:
+    code: d
+    network: pod
+    satellite_activation_key: rhel-dev
+
+ocpv_locations:
+  DC1:
+    code: dc1
+    node_selector: {}                   # e.g. {topology.kubernetes.io/zone: dc1}
+  DC2:
+    code: dc2
+    node_selector: {}
+
+ocpv_os_images:
+  RHEL 9:
+    family: linux
+    datasource: rhel9                   # DataSource in openshift-virtualization-os-images
+    preference: rhel.9
+    root_disk_gib: 30
+  Windows Server 2022:
+    family: windows
+    datasource: win2k22                 # must be created from a sysprepped golden image
+    preference: windows.2k22
+    root_disk_gib: 80
+
+ocpv_os_images_namespace: openshift-virtualization-os-images
+
+# AAP connects to VMs for post-deploy only if it can reach their IPs: always for bridged VLANs,
+# for the pod network only when AAP runs inside the same cluster.
+ocpv_aap_can_reach_pod_network: false
+
+satellite_url: https://satellite.example.gov
+satellite_org: Example_Org

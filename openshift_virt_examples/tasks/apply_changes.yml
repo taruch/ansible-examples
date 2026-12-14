@@ -1,0 +1,43 @@
+---
+# Run after patching a VM spec. With the LiveUpdate rollout strategy, KubeVirt hot-plugs
+# what it can and sets RestartRequired for anything it can't; this file reports or acts on that.
+- name: Wait for KubeVirt to reconcile the VM spec change
+  kubernetes.core.k8s_info:
+    api_version: kubevirt.io/v1
+    kind: VirtualMachine
+    name: "{{ vm_name }}"
+    namespace: "{{ vm_namespace }}"
+  register: _vm_applied
+  until: >-
+    _vm_applied.resources[0].status.observedGeneration is not defined or
+    (_vm_applied.resources[0].status.observedGeneration | int) >= (_vm_applied.resources[0].metadata.generation | int)
+  retries: 12
+  delay: 5
+
+- name: Check for RestartRequired condition
+  ansible.builtin.set_fact:
+    vm_restart_required: >-
+      {{ _vm_applied.resources[0].status.conditions | default([])
+         | selectattr('type', 'equalto', 'RestartRequired')
+         | selectattr('status', 'equalto', 'True') | list | length > 0 }}
+
+- name: Restart VM to apply pending changes
+  ansible.builtin.include_tasks: restart_vm.yml
+  when:
+    - vm_is_running | bool
+    - vm_restart_required | bool
+    - restart_if_required | default(false) | bool
+
+- name: Report outcome
+  ansible.builtin.debug:
+    msg: >-
+      {% if not vm_is_running | bool -%}
+      VM is stopped; changes take effect at next start.
+      {%- elif not vm_restart_required | bool -%}
+      Changes applied live (no restart needed).
+      {%- elif restart_if_required | default(false) | bool -%}
+      VM restarted to apply changes.
+      {%- else -%}
+      Changes saved, but KubeVirt reports RestartRequired. Re-run with restart_if_required=yes
+      or restart the VM from the Power template during a maintenance window.
+      {%- endif %}

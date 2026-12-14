@@ -1,0 +1,491 @@
+---
+# Configuration-as-code for the OpenShift Virtualization Day-2 job templates.
+#
+# Apply with ../controller_setup/configure_aap.yml (include_vars this file, then run
+# infra.aap_configuration.dispatch), e.g. copy/symlink this file over controller_setup/setup.yml.
+#
+# Required pre-existing artifacts in AAP:
+#   - An "OpenShift or Kubernetes API Bearer Token" credential whose service account can
+#     manage VMs, DataVolumes, snapshots, clones and Roles/RoleBindings in the target namespaces.
+#   - A "Red Hat Ansible Automation Platform" credential (only for the scheduling template).
+#   - An execution environment containing kubernetes.core, ansible.controller and the
+#     python kubernetes library (see collections/requirements.yml).
+
+# ---------------------------------------------------------------------------
+# Tunables
+# ---------------------------------------------------------------------------
+target_organization: "Default"
+target_inventory: "Demo Inventory"            # any inventory; plays run on localhost
+openshift_credential: "OpenShift Credential"  # MUST already exist
+aap_credential: "AAP Credential"              # MUST already exist
+ocpv_execution_environment: "Default execution environment"
+project_scm_url: "https://github.com/taruch/ansible-examples.git"
+project_scm_branch: "master"
+default_vm_namespace: "openshift-cnv"
+# Provisioning workflow only:
+linux_machine_credential: "OCP Virt Linux cloud-user"   # MUST already exist (SSH key for cloud-user)
+windows_machine_credential: "OCP Virt Windows Admin"    # MUST already exist (golden image local admin)
+ad_join_credential: "AD Domain Join Accounts"           # create after setup; type defined below
+
+# ---------------------------------------------------------------------------
+# Shared survey questions
+# ---------------------------------------------------------------------------
+_q_vm_name: &q_vm_name
+  question_name: "VM name"
+  type: text
+  variable: vm_name
+  required: true
+  min: 1
+  max: 63
+
+_q_vm_namespace: &q_vm_namespace
+  question_name: "VM namespace"
+  type: text
+  variable: vm_namespace
+  required: true
+  default: "{{ default_vm_namespace }}"
+  min: 1
+  max: 63
+
+_q_restart: &q_restart
+  question_name: "Restart the VM if the change can't be applied live?"
+  question_description: "If 'no', the change is saved and takes effect at the next restart."
+  type: multiplechoice
+  variable: restart_if_required
+  choices: ["no", "yes"]
+  default: "no"
+  required: true
+
+_jt_base: &jt_base
+  organization: "{{ target_organization }}"
+  project: "OCP Virt Day 2"
+  inventory: "{{ target_inventory }}"
+  execution_environment: "{{ ocpv_execution_environment }}"
+  job_type: run
+  allow_simultaneous: true
+  labels:
+    - openshift-virt
+
+_jt_common: &jt_common
+  <<: *jt_base
+  credentials:
+    - "{{ openshift_credential }}"
+
+# ---------------------------------------------------------------------------
+# Project
+# ---------------------------------------------------------------------------
+controller_projects:
+  - name: "OCP Virt Day 2"
+    description: "OpenShift Virtualization day-2 operations"
+    organization: "{{ target_organization }}"
+    scm_type: git
+    scm_url: "{{ project_scm_url }}"
+    scm_branch: "{{ project_scm_branch }}"
+    scm_update_on_launch: true
+    scm_update_cache_timeout: 120
+    scm_delete_on_update: false
+
+controller_labels:
+  - name: openshift-virt
+    organization: "{{ target_organization }}"
+
+# One credential holds the join accounts for every AD domain, keyed by domain name:
+#   dot.example.gov: {username: svc-join, password: "..."}
+#   dor.example.gov: {username: svc-join, password: "..."}
+controller_credential_types:
+  - name: "AD Domain Join Accounts"
+    kind: cloud
+    inputs:
+      fields:
+        - id: accounts
+          type: string
+          label: "Join accounts (YAML keyed by AD domain)"
+          multiline: true
+          secret: true
+      required: [accounts]
+    injectors:
+      extra_vars:
+        ad_join_accounts: !unsafe "{{ accounts }}"
+
+# ---------------------------------------------------------------------------
+# Job templates
+# ---------------------------------------------------------------------------
+controller_templates:
+  - <<: *jt_common
+    name: "OCP Virt | Day 2 | Add Disk"
+    description: "Add a new blank disk or an existing PVC. Hot-plugs into running VMs."
+    playbook: "openshift_virt_examples/vm_storage.yml"
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: ""
+      spec:
+        - *q_vm_name
+        - *q_vm_namespace
+        - question_name: "Disk source"
+          type: multiplechoice
+          variable: disk_source
+          choices: ["new", "existing"]
+          default: "new"
+          required: true
+        - question_name: "Disk name"
+          question_description: "Blank = auto-generated (new) or the PVC name (existing)."
+          type: text
+          variable: disk_name
+          required: false
+          max: 63
+        - question_name: "New disk size (GiB)"
+          type: integer
+          variable: disk_size_gib
+          default: 10
+          min: 1
+          max: 16384
+          required: false
+        - question_name: "Storage class (new disk)"
+          question_description: "Blank = cluster default."
+          type: text
+          variable: storage_class
+          required: false
+        - question_name: "Existing PVC name"
+          type: text
+          variable: existing_pvc_name
+          required: false
+
+  - <<: *jt_common
+    name: "OCP Virt | Day 2 | CPU / Memory"
+    description: "Set vCPU count and/or memory (or InstanceType). Hot-plugs when LiveUpdate is enabled."
+    playbook: "openshift_virt_examples/vm_resources.yml"
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: ""
+      spec:
+        - *q_vm_name
+        - *q_vm_namespace
+        - question_name: "Target vCPU count"
+          question_description: "Blank = no change. Must be a multiple of cores x threads."
+          type: integer
+          variable: vm_cpu_count
+          min: 1
+          max: 512
+          required: false
+        - question_name: "Target memory (GiB)"
+          question_description: "Blank = no change."
+          type: integer
+          variable: vm_memory_gib
+          min: 1
+          max: 4096
+          required: false
+        - question_name: "InstanceType (InstanceType-based VMs only)"
+          question_description: "e.g. u1.large. Leave blank for custom-sized VMs."
+          type: text
+          variable: vm_instancetype
+          required: false
+        - *q_restart
+
+  - <<: *jt_common
+    name: "OCP Virt | Day 2 | Remote Console Access"
+    description: "Grant or revoke a user's VNC/serial console access to a single VM."
+    playbook: "openshift_virt_examples/vm_console.yml"
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: ""
+      spec:
+        - *q_vm_name
+        - *q_vm_namespace
+        - question_name: "Action"
+          type: multiplechoice
+          variable: console_action
+          choices: ["grant", "revoke"]
+          default: "grant"
+          required: true
+        - question_name: "OpenShift username"
+          type: text
+          variable: console_user
+          required: true
+
+  - <<: *jt_common
+    name: "OCP Virt | Day 2 | Snapshots"
+    description: "Create, revert, delete or list VM snapshots."
+    playbook: "openshift_virt_examples/vm_snapshot.yml"
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: ""
+      spec:
+        - *q_vm_name
+        - *q_vm_namespace
+        - question_name: "Action"
+          question_description: "Revert stops the VM, restores, and starts it again if it was running."
+          type: multiplechoice
+          variable: snapshot_action
+          choices: ["list", "create", "revert", "delete"]
+          default: "list"
+          required: true
+        - question_name: "Snapshot name"
+          question_description: "Create: blank = auto. Revert: blank = newest. Delete: required."
+          type: text
+          variable: snapshot_name
+          required: false
+          max: 253
+
+  - <<: *jt_common
+    name: "OCP Virt | Day 2 | Power"
+    description: "Start, stop, restart or force-stop a VM."
+    playbook: "openshift_virt_examples/vm_power.yml"
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: ""
+      spec:
+        - *q_vm_name
+        - *q_vm_namespace
+        - question_name: "Power action"
+          type: multiplechoice
+          variable: power_action
+          choices: ["start", "stop", "restart", "force-stop"]
+          required: true
+
+  - <<: *jt_common
+    name: "OCP Virt | Day 2 | Network Interface"
+    description: "PLACEHOLDER - needs a secondary network (NetworkAttachmentDefinition). Shows current NICs only."
+    playbook: "openshift_virt_examples/vm_nic.yml"
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: ""
+      spec:
+        - *q_vm_name
+        - *q_vm_namespace
+        - question_name: "Action"
+          type: multiplechoice
+          variable: nic_action
+          choices: ["add", "remove"]
+          default: "add"
+          required: true
+        - question_name: "Interface name"
+          question_description: "Name of the interface in the VM spec, e.g. nic-vlan100."
+          type: text
+          variable: nic_name
+          required: true
+          max: 63
+        - question_name: "NetworkAttachmentDefinition (add)"
+          question_description: "name, or namespace/name for a NAD in another namespace."
+          type: text
+          variable: nad_name
+          required: false
+        - question_name: "MAC address (add, optional)"
+          type: text
+          variable: nic_mac_address
+          required: false
+        - *q_restart
+
+  - <<: *jt_common
+    name: "OCP Virt | Day 2 | Clone VM"
+    description: "Clone a VM within its namespace (requires snapshot-capable storage)."
+    playbook: "openshift_virt_examples/vm_clone.yml"
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: ""
+      spec:
+        - *q_vm_name
+        - *q_vm_namespace
+        - question_name: "New VM name"
+          type: text
+          variable: clone_name
+          required: true
+          max: 63
+        - question_name: "Start the clone?"
+          type: multiplechoice
+          variable: start_clone
+          choices: ["no", "yes"]
+          default: "no"
+          required: true
+
+  - <<: *jt_common
+    name: "OCP Virt | Day 2 | ISO Mount / Dismount"
+    description: "Attach an ISO (from a PVC or URL) as a CD-ROM, swap it, or detach it."
+    playbook: "openshift_virt_examples/vm_iso.yml"
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: ""
+      spec:
+        - *q_vm_name
+        - *q_vm_namespace
+        - question_name: "Action"
+          type: multiplechoice
+          variable: iso_action
+          choices: ["mount", "dismount"]
+          default: "mount"
+          required: true
+        - question_name: "ISO PVC name (mount)"
+          question_description: "Created from the URL below if it doesn't exist."
+          type: text
+          variable: iso_pvc_name
+          required: false
+          max: 63
+        - question_name: "ISO URL (mount, optional)"
+          type: text
+          variable: iso_url
+          required: false
+          max: 2048
+        - question_name: "CD-ROM device name"
+          type: text
+          variable: cdrom_name
+          default: "cdrom-iso"
+          required: true
+        - *q_restart
+
+  - <<: *jt_base
+    name: "OCP Virt | Day 2 | Schedule CPU / Memory"
+    description: "Schedule a one-time run of 'OCP Virt | Day 2 | CPU / Memory'."
+    playbook: "openshift_virt_examples/vm_schedule_resources.yml"
+    credentials:
+      - "{{ aap_credential }}"
+    extra_vars:
+      resources_job_template_org: "{{ target_organization }}"
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: ""
+      spec:
+        - *q_vm_name
+        - *q_vm_namespace
+        - question_name: "Target vCPU count"
+          type: integer
+          variable: vm_cpu_count
+          min: 1
+          max: 512
+          required: false
+        - question_name: "Target memory (GiB)"
+          type: integer
+          variable: vm_memory_gib
+          min: 1
+          max: 4096
+          required: false
+        - question_name: "InstanceType (InstanceType-based VMs only)"
+          type: text
+          variable: vm_instancetype
+          required: false
+        - *q_restart
+        - question_name: "Run at (YYYY-MM-DD HH:MM)"
+          type: text
+          variable: schedule_datetime
+          required: true
+          min: 16
+          max: 16
+        - question_name: "Timezone"
+          type: multiplechoice
+          variable: schedule_timezone
+          choices:
+            - America/New_York
+            - America/Chicago
+            - America/Denver
+            - America/Los_Angeles
+            - UTC
+            - Europe/London
+            - Europe/Berlin
+            - Asia/Kolkata
+            - Asia/Tokyo
+            - Australia/Sydney
+          default: America/New_York
+          required: true
+
+  # ---- Provisioning (run through the workflow below, not directly) ----
+  - <<: *jt_common
+    name: "OCP Virt | Build | Create VM"
+    description: "Create a VM with a standard name, tags, and bridged network. Launched by the Provision workflow."
+    playbook: "openshift_virt_examples/vm_provision.yml"
+
+  - <<: *jt_base
+    name: "OCP Virt | Build | Post-Deploy Linux"
+    description: "Satellite registration and role packages. No-op for Windows builds."
+    playbook: "openshift_virt_examples/post_deploy_linux.yml"
+    credentials:
+      - "{{ linux_machine_credential }}"
+
+  - <<: *jt_base
+    name: "OCP Virt | Build | Post-Deploy Windows"
+    description: "Rename and join the agency AD domain. No-op for Linux builds."
+    playbook: "openshift_virt_examples/post_deploy_windows.yml"
+    credentials:
+      - "{{ windows_machine_credential }}"
+      - "{{ ad_join_credential }}"
+
+# ---------------------------------------------------------------------------
+# Provisioning workflow. Survey choices MUST match the keys in vars/standards.yml.
+# ---------------------------------------------------------------------------
+controller_workflows:
+  - name: "OCP Virt | Build | Provision VM"
+    description: "Standard-named, tagged VM build with Windows domain join or Linux Satellite registration."
+    organization: "{{ target_organization }}"
+    labels:
+      - openshift-virt
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: ""
+      spec:
+        - question_name: "Agency"
+          question_description: "Sets the name prefix, namespace and AD domain."
+          type: multiplechoice
+          variable: vm_agency
+          choices: ["DOT", "DOR", "DHS"]
+          required: true
+        - question_name: "Server role"
+          type: multiplechoice
+          variable: vm_role
+          choices: ["Web", "Application", "Database", "File"]
+          required: true
+        - question_name: "Environment"
+          question_description: "Sets the network (VLAN) and Satellite activation key."
+          type: multiplechoice
+          variable: vm_environment
+          choices: ["Production", "Test", "Development"]
+          required: true
+        - question_name: "Location"
+          type: multiplechoice
+          variable: vm_location
+          choices: ["DC1", "DC2"]
+          required: true
+        - question_name: "Responsible billing"
+          question_description: "Cost center / billing code. Stored as a tag."
+          type: text
+          variable: vm_billing
+          required: true
+          max: 200
+        - question_name: "Operating system"
+          type: multiplechoice
+          variable: os_image
+          choices: ["RHEL 9", "Windows Server 2022"]
+          required: true
+        - question_name: "Size"
+          type: multiplechoice
+          variable: vm_size
+          choices: ["u1.small", "u1.medium", "u1.large", "u1.xlarge"]
+          default: "u1.medium"
+          required: true
+        - question_name: "Root disk (GiB)"
+          question_description: "Blank = OS default."
+          type: integer
+          variable: root_disk_gib
+          min: 20
+          max: 2048
+          required: false
+        - question_name: "SSH public key (Linux)"
+          type: textarea
+          variable: ssh_authorized_key
+          required: false
+    simplified_workflow_nodes:
+      - identifier: Create VM
+        unified_job_template: "OCP Virt | Build | Create VM"
+        success_nodes:
+          - Post-Deploy Linux
+          - Post-Deploy Windows
+      - identifier: Post-Deploy Linux
+        unified_job_template: "OCP Virt | Build | Post-Deploy Linux"
+      - identifier: Post-Deploy Windows
+        unified_job_template: "OCP Virt | Build | Post-Deploy Windows"

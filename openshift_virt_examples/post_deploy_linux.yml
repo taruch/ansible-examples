@@ -1,0 +1,76 @@
+---
+# Workflow node after vm_provision.yml; receives provisioned_vm via set_stats.
+# Needs a Machine credential for cloud-user (key matching the survey's ssh_authorized_key).
+- name: Target the new Linux VM
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Skip non-Linux builds
+      ansible.builtin.meta: end_play
+      when: provisioned_vm.os_family | default('') != 'linux'
+
+    - name: Skip when AAP can't reach the VM
+      when: not provisioned_vm.aap_can_connect | default(true) | bool
+      block:
+        - name: Explain skip
+          ansible.builtin.debug:
+            msg: >-
+              {{ provisioned_vm.name }} ({{ provisioned_vm.ip }}) is on the cluster pod network, which AAP
+              can't reach from outside the cluster. Post-deploy runs once VMs use a bridged VLAN network.
+
+        - name: End play
+          ansible.builtin.meta: end_play
+
+    - name: Add VM to in-memory inventory
+      ansible.builtin.add_host:
+        name: "{{ provisioned_vm.name }}"
+        ansible_host: "{{ provisioned_vm.ip }}"
+        ansible_user: cloud-user
+        groups: new_vm
+
+- name: Linux post-deployment
+  hosts: new_vm
+  gather_facts: false
+  become: true
+  vars_files:
+    - vars/standards.yml
+  tasks:
+    - name: Wait for SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Install Satellite CA certificate
+      ansible.builtin.dnf:
+        name: "{{ satellite_url }}/pub/katello-ca-consumer-latest.noarch.rpm"
+        disable_gpg_check: true
+        state: present
+
+    - name: Register to Satellite
+      community.general.redhat_subscription:
+        state: present
+        server_hostname: "{{ satellite_url | urlsplit('hostname') }}"
+        org_id: "{{ satellite_org }}"
+        activationkey: "{{ ocpv_environments[vm_environment].satellite_activation_key }}"
+
+    - name: Install role packages ({{ vm_role }})
+      ansible.builtin.dnf:
+        name: "{{ ocpv_roles[vm_role].linux_packages }}"
+        state: present
+      when: ocpv_roles[vm_role].linux_packages | default([]) | length > 0
+
+    - name: Create /etc/ansible/facts.d
+      ansible.builtin.file:
+        path: /etc/ansible/facts.d
+        state: directory
+        mode: "0755"
+
+    # Makes the tags visible to later automation as ansible_local.vm_metadata.
+    - name: Write VM tags as local facts
+      ansible.builtin.copy:
+        dest: /etc/ansible/facts.d/vm_metadata.fact
+        content: "{{ provisioned_vm.labels | combine({'billing_display': provisioned_vm.billing_display}) | to_nice_json }}"
+        mode: "0644"

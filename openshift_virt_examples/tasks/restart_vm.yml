@@ -1,0 +1,27 @@
+---
+- name: Record current VMI uid
+  kubernetes.core.k8s_info:
+    api_version: kubevirt.io/v1
+    kind: VirtualMachineInstance
+    name: "{{ vm_name }}"
+    namespace: "{{ vm_namespace }}"
+  register: _vmi_before
+
+- name: Restart VM
+  ansible.builtin.include_tasks: vm_subresource.yml
+  vars:
+    subresource: restart
+
+- name: Wait for a new VMI to be running
+  kubernetes.core.k8s_info:
+    api_version: kubevirt.io/v1
+    kind: VirtualMachineInstance
+    name: "{{ vm_name }}"
+    namespace: "{{ vm_namespace }}"
+  register: _vmi_after
+  until: >-
+    _vmi_after.resources | length > 0 and
+    _vmi_after.resources[0].metadata.uid != (_vmi_before.resources | map(attribute='metadata.uid') | first | default('')) and
+    (_vmi_after.resources[0].status.phase | default('')) == 'Running'
+  retries: "{{ ((vm_wait_timeout | default(600) | int) / 10) | int }}"
+  delay: 10

@@ -1,0 +1,131 @@
+---
+- name: OpenShift Virt | Add a disk to a VM
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    disk_source: ""           # new | existing
+    disk_name: ""             # name of the disk in the VM; for new disks also the DataVolume name
+    disk_size_gib: 10         # new disks only
+    storage_class: ""         # new disks only; blank = cluster default
+    existing_pvc_name: ""     # existing disks only
+    dv_wait_timeout: 600
+
+  tasks:
+    - name: Validate inputs
+      ansible.builtin.assert:
+        that:
+          - disk_source in ['new', 'existing']
+          - disk_source == 'new' or existing_pvc_name | trim | length > 0
+        fail_msg: "disk_source must be new|existing; existing disks require existing_pvc_name."
+        quiet: true
+
+    - name: Get VM
+      ansible.builtin.include_tasks: tasks/get_vm.yml
+
+    - name: Resolve disk name
+      ansible.builtin.set_fact:
+        _disk: >-
+          {{ disk_name | trim if disk_name | trim | length > 0
+             else (existing_pvc_name | trim if disk_source == 'existing'
+             else vm_name ~ '-disk-' ~ now(utc=true).strftime('%Y%m%d%H%M%S')) }}
+        _volumes: "{{ vm_obj.spec.template.spec.volumes | default([]) }}"
+        _disks: "{{ vm_obj.spec.template.spec.domain.devices.disks | default([]) }}"
+
+    - name: Fail if a disk with this name is already attached
+      ansible.builtin.assert:
+        that: _disk not in (_volumes | map(attribute='name') | list)
+        fail_msg: "{{ vm_name }} already has a volume named {{ _disk }}."
+        quiet: true
+
+    - name: Create blank DataVolume {{ _disk }}
+      when: disk_source == 'new'
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: cdi.kubevirt.io/v1beta1
+          kind: DataVolume
+          metadata:
+            name: "{{ _disk }}"
+            namespace: "{{ vm_namespace }}"
+          spec:
+            source:
+              blank: {}
+            # spec.storage lets the StorageProfile choose access/volume mode
+            storage: >-
+              {{ {'resources': {'requests': {'storage': (disk_size_gib | int) ~ 'Gi'}}}
+                 | combine({'storageClassName': storage_class | trim} if storage_class | trim | length > 0 else {}) }}
+
+    - name: Verify existing PVC {{ _disk }} exists
+      when: disk_source == 'existing'
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: PersistentVolumeClaim
+        name: "{{ existing_pvc_name | trim }}"
+        namespace: "{{ vm_namespace }}"
+      register: _pvc
+      failed_when: _pvc.resources | length == 0
+
+    - name: Set volume source
+      ansible.builtin.set_fact:
+        _volume_source: >-
+          {{ {'dataVolume': {'name': _disk}} if disk_source == 'new'
+             else {'persistentVolumeClaim': {'claimName': existing_pvc_name | trim}} }}
+        _hotplug_source: >-
+          {{ {'dataVolume': {'name': _disk, 'hotpluggable': true}} if disk_source == 'new'
+             else {'persistentVolumeClaim': {'claimName': existing_pvc_name | trim, 'hotpluggable': true}} }}
+
+    # Running VM: hot-plug. The VM-level addvolume call also persists the disk to the VM spec.
+    - name: Hot-plug disk into running VM
+      when: vm_is_running | bool
+      ansible.builtin.include_tasks: tasks/vm_subresource.yml
+      vars:
+        subresource: addvolume
+        subresource_body:
+          name: "{{ _disk }}"
+          disk:
+            name: "{{ _disk }}"
+            disk:
+              bus: scsi  # hot-plugged disks must use scsi
+          volumeSource: "{{ _hotplug_source }}"
+
+    - name: Add disk to stopped VM spec
+      when: not vm_is_running | bool
+      kubernetes.core.k8s:
+        state: patched
+        merge_type: merge
+        definition:
+          apiVersion: kubevirt.io/v1
+          kind: VirtualMachine
+          metadata:
+            name: "{{ vm_name }}"
+            namespace: "{{ vm_namespace }}"
+            resourceVersion: "{{ vm_obj.metadata.resourceVersion }}"
+          spec:
+            template:
+              spec:
+                domain:
+                  devices:
+                    disks: "{{ _disks + [{'name': _disk, 'disk': {'bus': 'virtio'}}] }}"
+                volumes: "{{ _volumes + [{'name': _disk} | combine(_volume_source)] }}"
+
+    - name: Wait for hot-plugged volume to be Ready
+      when: vm_is_running | bool
+      kubernetes.core.k8s_info:
+        api_version: kubevirt.io/v1
+        kind: VirtualMachineInstance
+        name: "{{ vm_name }}"
+        namespace: "{{ vm_namespace }}"
+      register: _vmi
+      until: >-
+        (_vmi.resources[0].status.volumeStatus | default([])
+         | selectattr('name', 'equalto', _disk) | map(attribute='phase') | first | default('')) == 'Ready'
+      retries: "{{ ((dv_wait_timeout | int) / 10) | int }}"
+      delay: 10
+
+    - name: Report result
+      ansible.builtin.debug:
+        msg: >-
+          Disk {{ _disk }} ({{ 'new ' ~ disk_size_gib ~ 'Gi' if disk_source == 'new' else 'existing PVC' }})
+          {{ 'hot-plugged into running' if vm_is_running | bool else 'added to stopped' }} VM {{ vm_namespace }}/{{ vm_name }}.
+          {{ 'Partition/format it inside the guest before use.' if disk_source == 'new' else '' }}

@@ -1,0 +1,81 @@
+---
+# Creates a one-time AAP schedule that runs the CPU/Memory job template later.
+# Needs a "Red Hat Ansible Automation Platform" credential (injects CONTROLLER_* env vars).
+- name: OpenShift Virt | Schedule a CPU / memory change
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    resources_job_template: "OCP Virt | Day 2 | CPU / Memory"
+    resources_job_template_org: "Default"
+    vm_cpu_count: ""
+    vm_memory_gib: ""
+    vm_instancetype: ""
+    restart_if_required: "no"
+    schedule_datetime: ""         # "YYYY-MM-DD HH:MM", local to schedule_timezone
+    schedule_timezone: "America/New_York"
+
+  tasks:
+    - name: Validate inputs
+      ansible.builtin.assert:
+        that:
+          - vm_name | default('') | trim | length > 0
+          - vm_namespace | default('') | trim | length > 0
+          - schedule_datetime | trim is match('^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$')
+          - (vm_cpu_count | default('', true) | string | trim | length > 0)
+            or (vm_memory_gib | default('', true) | string | trim | length > 0)
+            or (vm_instancetype | default('', true) | trim | length > 0)
+        fail_msg: >-
+          Need vm_name, vm_namespace, schedule_datetime as "YYYY-MM-DD HH:MM",
+          and at least one of vm_cpu_count / vm_memory_gib / vm_instancetype.
+        quiet: true
+
+    - name: Build schedule
+      ansible.builtin.set_fact:
+        _dtstart: "{{ (schedule_datetime | trim | to_datetime('%Y-%m-%d %H:%M')).strftime('%Y%m%dT%H%M00') }}"
+        _schedule_name: "Resize {{ vm_namespace }}/{{ vm_name }} @ {{ schedule_datetime | trim }} {{ schedule_timezone }}"
+        # Only pass answers that were provided so the target survey's own defaults apply.
+        _extra_data: >-
+          {{ {'vm_name': vm_name | trim, 'vm_namespace': vm_namespace | trim,
+              'restart_if_required': restart_if_required}
+             | combine({'vm_cpu_count': vm_cpu_count | int} if vm_cpu_count | default('', true) | string | trim | length > 0 else {})
+             | combine({'vm_memory_gib': vm_memory_gib | int} if vm_memory_gib | default('', true) | string | trim | length > 0 else {})
+             | combine({'vm_instancetype': vm_instancetype | trim} if vm_instancetype | default('', true) | trim | length > 0 else {}) }}
+
+    - name: Create one-time schedule on "{{ resources_job_template }}"
+      ansible.controller.schedule:
+        name: "{{ _schedule_name }}"
+        description: "Created by OCP Virt | Day 2 | Schedule CPU / Memory"
+        unified_job_template: "{{ resources_job_template }}"
+        organization: "{{ resources_job_template_org }}"
+        rrule: "DTSTART;TZID={{ schedule_timezone }}:{{ _dtstart }} RRULE:FREQ=MINUTELY;INTERVAL=1;COUNT=1"
+        extra_data: "{{ _extra_data }}"
+        enabled: true
+        state: present
+
+    - name: Read back schedule
+      ansible.builtin.set_fact:
+        _sched: >-
+          {{ query('ansible.controller.controller_api', 'schedules',
+                   query_params={'name': _schedule_name}) | first }}
+
+    - name: Remove schedule and fail if the time is in the past
+      when: _sched.next_run is none
+      block:
+        - name: Delete schedule that will never run
+          ansible.controller.schedule:
+            name: "{{ _schedule_name }}"
+            unified_job_template: "{{ resources_job_template }}"
+            organization: "{{ resources_job_template_org }}"
+            state: absent
+
+        - name: Fail with explanation
+          ansible.builtin.fail:
+            msg: "{{ schedule_datetime }} {{ schedule_timezone }} is in the past. Pick a future time."
+
+    - name: Report schedule
+      ansible.builtin.debug:
+        msg: >-
+          Scheduled {{ _extra_data | dict2items | rejectattr('key', 'in', ['vm_name', 'vm_namespace']) | items2dict }}
+          for {{ vm_namespace }}/{{ vm_name }} at {{ _sched.next_run }} (UTC).
+          Schedule id {{ _sched.id }}; manage it under Templates > {{ resources_job_template }} > Schedules.

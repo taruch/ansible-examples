@@ -1,0 +1,86 @@
+---
+# Workflow node after vm_provision.yml; receives provisioned_vm via set_stats.
+# Credentials:
+#   - Machine credential: local Administrator of the Windows golden image (WinRM must be enabled)
+#   - "AD Domain Join Accounts" credential: injects ad_join_accounts, YAML keyed by domain:
+#       dot.example.gov: {username: svc-join, password: ...}
+- name: Target the new Windows VM
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Skip non-Windows builds
+      ansible.builtin.meta: end_play
+      when: provisioned_vm.os_family | default('') != 'windows'
+
+    - name: Skip when AAP can't reach the VM
+      when: not provisioned_vm.aap_can_connect | default(true) | bool
+      block:
+        - name: Explain skip
+          ansible.builtin.debug:
+            msg: >-
+              {{ provisioned_vm.name }} ({{ provisioned_vm.ip }}) is on the cluster pod network, which AAP
+              can't reach from outside the cluster. Post-deploy runs once VMs use a bridged VLAN network.
+
+        - name: End play
+          ansible.builtin.meta: end_play
+
+    - name: Add VM to in-memory inventory
+      ansible.builtin.add_host:
+        name: "{{ provisioned_vm.name }}"
+        ansible_host: "{{ provisioned_vm.ip }}"
+        ansible_connection: winrm
+        ansible_winrm_transport: ntlm
+        ansible_winrm_scheme: https
+        ansible_port: 5986
+        ansible_winrm_server_cert_validation: ignore
+        groups: new_vm
+
+- name: Windows post-deployment
+  hosts: new_vm
+  gather_facts: false
+  vars_files:
+    - vars/standards.yml
+  vars:
+    _domain: "{{ ocpv_agencies[vm_agency].ad_domain }}"
+  tasks:
+    - name: Wait for WinRM
+      ansible.builtin.wait_for_connection:
+        timeout: 900
+
+    - name: Select join account for {{ _domain }}
+      ansible.builtin.set_fact:
+        _join: "{{ (ad_join_accounts | default('{}') | from_yaml).get(_domain, {}) }}"
+      no_log: true
+
+    - name: Fail if no join account exists for {{ _domain }}
+      ansible.builtin.assert:
+        that: _join.username is defined and _join.password is defined
+        fail_msg: "The AD Domain Join Accounts credential has no entry for {{ _domain }}."
+        quiet: true
+
+    - name: Rename and join domain {{ _domain }}
+      microsoft.ad.membership:
+        hostname: "{{ provisioned_vm.hostname }}"
+        dns_domain_name: "{{ _domain }}"
+        domain_server: "{{ ocpv_agencies[vm_agency].ad_dc }}"
+        domain_ou_path: "{{ ocpv_agencies[vm_agency].ad_ou }}"
+        domain_admin_user: "{{ _join.username }}@{{ _domain }}"
+        domain_admin_password: "{{ _join.password }}"
+        state: domain
+        reboot: true
+      no_log: true
+
+    - name: Verify domain membership
+      ansible.windows.win_shell: (Get-CimInstance Win32_ComputerSystem) | Select-Object -ExpandProperty Domain
+      register: _domain_check
+      changed_when: false
+      failed_when: _domain_check.stdout | trim | lower != _domain | lower
+
+    - name: Store VM tags in the registry for later automation
+      ansible.windows.win_regedit:
+        path: HKLM:\SOFTWARE\VMMetadata
+        name: "{{ item.key | regex_replace('^.*/', '') }}"
+        data: "{{ item.value }}"
+        type: string
+      loop: "{{ provisioned_vm.labels | combine({'billing_display': provisioned_vm.billing_display}) | dict2items }}"

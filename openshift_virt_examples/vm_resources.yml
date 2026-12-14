@@ -1,0 +1,127 @@
+---
+- name: OpenShift Virt | Change VM CPU / memory
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    vm_cpu_count: ""          # target total vCPUs; blank = no change
+    vm_memory_gib: ""         # target memory in GiB; blank = no change
+    vm_instancetype: ""       # only for InstanceType-based VMs, e.g. u1.large
+    restart_if_required: "no"
+
+  tasks:
+    - name: Normalize inputs
+      ansible.builtin.set_fact:
+        _cpu: "{{ vm_cpu_count | default('', true) | string | trim }}"
+        _mem: "{{ vm_memory_gib | default('', true) | string | trim }}"
+        _itype: "{{ vm_instancetype | default('', true) | trim }}"
+
+    - name: Get VM
+      ansible.builtin.include_tasks: tasks/get_vm.yml
+
+    - name: InstanceType-based VM
+      when: vm_obj.spec.instancetype is defined
+      block:
+        - name: Require an InstanceType for InstanceType-based VMs
+          ansible.builtin.assert:
+            that: _itype | length > 0
+            fail_msg: >-
+              {{ vm_name }} sizes from InstanceType {{ vm_obj.spec.instancetype.name }};
+              its CPU/memory can't be set directly. Provide vm_instancetype (e.g. u1.large) instead.
+            quiet: true
+
+        - name: Switch InstanceType to {{ _itype }}
+          kubernetes.core.k8s:
+            state: patched
+            merge_type: merge
+            definition:
+              apiVersion: kubevirt.io/v1
+              kind: VirtualMachine
+              metadata:
+                name: "{{ vm_name }}"
+                namespace: "{{ vm_namespace }}"
+                resourceVersion: "{{ vm_obj.metadata.resourceVersion }}"
+              spec:
+                instancetype:
+                  name: "{{ _itype }}"
+                  # revisionName pins the old InstanceType; clear it so the new one is used
+                  revisionName: null
+
+    - name: Custom-sized VM
+      when: vm_obj.spec.instancetype is not defined
+      block:
+        - name: Require at least one change
+          ansible.builtin.assert:
+            that: (_cpu | length > 0) or (_mem | length > 0)
+            fail_msg: "Provide vm_cpu_count and/or vm_memory_gib."
+            quiet: true
+
+        - name: Read current topology
+          ansible.builtin.set_fact:
+            _cpu_spec: "{{ vm_obj.spec.template.spec.domain.cpu | default({}) }}"
+            _mem_spec: "{{ vm_obj.spec.template.spec.domain.memory | default({}) }}"
+            _res_spec: "{{ vm_obj.spec.template.spec.domain.resources | default({}) }}"
+
+        - name: Build CPU patch
+          when: _cpu | length > 0
+          block:
+            - name: Compute sockets for {{ _cpu }} vCPUs
+              ansible.builtin.set_fact:
+                _per_socket: "{{ (_cpu_spec.cores | default(1) | int) * (_cpu_spec.threads | default(1) | int) }}"
+
+            - name: Validate vCPU count fits the cores x threads layout
+              ansible.builtin.assert:
+                that:
+                  - _cpu | int >= 1
+                  - (_cpu | int) % (_per_socket | int) == 0
+                fail_msg: >-
+                  {{ _cpu }} vCPUs isn't a multiple of cores({{ _cpu_spec.cores | default(1) }})
+                  x threads({{ _cpu_spec.threads | default(1) }}) = {{ _per_socket }}.
+                quiet: true
+
+            - name: Set CPU patch
+              ansible.builtin.set_fact:
+                _cpu_patch: >-
+                  {{ {'sockets': (_cpu | int) // (_per_socket | int)}
+                     | combine({'maxSockets': (_cpu | int) // (_per_socket | int)}
+                               if (_cpu_spec.maxSockets is defined
+                                   and (_cpu | int) // (_per_socket | int) > (_cpu_spec.maxSockets | int))
+                               else {}) }}
+
+        # Patch whichever field the VM already uses; memory.guest is the hot-pluggable one.
+        # A value above memory.maxGuest is rejected by the API.
+        - name: Set memory patch (memory.guest)
+          when: _mem | length > 0 and _mem_spec.guest is defined
+          ansible.builtin.set_fact:
+            _mem_patch:
+              memory:
+                guest: "{{ _mem }}Gi"
+
+        - name: Set memory patch (resources)
+          when: _mem | length > 0 and _mem_spec.guest is not defined
+          ansible.builtin.set_fact:
+            _mem_patch:
+              resources: >-
+                {{ {'requests': {'memory': _mem ~ 'Gi'}}
+                   | combine({'limits': {'memory': _mem ~ 'Gi'}} if _res_spec.limits.memory is defined else {}) }}
+
+        - name: Patch VM CPU / memory
+          kubernetes.core.k8s:
+            state: patched
+            merge_type: merge
+            definition:
+              apiVersion: kubevirt.io/v1
+              kind: VirtualMachine
+              metadata:
+                name: "{{ vm_name }}"
+                namespace: "{{ vm_namespace }}"
+                resourceVersion: "{{ vm_obj.metadata.resourceVersion }}"
+              spec:
+                template:
+                  spec:
+                    domain: >-
+                      {{ ({'cpu': _cpu_patch} if _cpu_patch is defined else {})
+                         | combine(_mem_patch if _mem_patch is defined else {}) }}
+
+    - name: Apply or report pending restart
+      ansible.builtin.include_tasks: tasks/apply_changes.yml

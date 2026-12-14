@@ -1,0 +1,26 @@
+---
+# kubernetes.core.k8s cannot call KubeVirt subresources (start/stop/restart/addvolume),
+# so call the API directly using the env vars injected by the AAP
+# "OpenShift or Kubernetes API Bearer Token" credential.
+- name: Call virtualmachines/{{ vm_name }}/{{ subresource }}
+  ansible.builtin.uri:
+    url: >-
+      {{ (k8s_api_host | default(lookup('ansible.builtin.env', 'K8S_AUTH_HOST'))) | regex_replace('/+$', '') }}/apis/subresources.kubevirt.io/v1/namespaces/{{ vm_namespace }}/virtualmachines/{{ vm_name }}/{{ subresource }}
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ k8s_api_token | default(lookup('ansible.builtin.env', 'K8S_AUTH_API_KEY')) }}"
+    body_format: json
+    body: "{{ subresource_body | default({}) }}"
+    validate_certs: "{{ k8s_api_validate_certs | default(lookup('ansible.builtin.env', 'K8S_AUTH_VERIFY_SSL') | default('true', true)) | bool }}"
+    status_code: [200, 202, 204]
+  register: _subresource_result
+  no_log: true  # module args include the bearer token
+  failed_when: false
+
+- name: Fail if {{ subresource }} was rejected
+  ansible.builtin.fail:
+    msg: >-
+      {{ subresource }} on {{ vm_namespace }}/{{ vm_name }} failed
+      (HTTP {{ _subresource_result.status | default('n/a') }}):
+      {{ _subresource_result.json.message | default(_subresource_result.msg | default('unknown error')) }}
+  when: _subresource_result.status | default(0) not in [200, 202, 204]

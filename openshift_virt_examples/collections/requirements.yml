@@ -1,0 +1,11 @@
+---
+# Bake these into the execution environment rather than installing at project sync.
+# The EE also needs the python "kubernetes" library (pulled in by kubernetes.core's requirements).
+collections:
+  - name: kubernetes.core
+    version: ">=3.0.0"
+  - name: ansible.controller
+  - name: community.general        # redhat_subscription (Linux post-deploy)
+  - name: microsoft.ad             # membership (Windows post-deploy)
+  - name: ansible.windows
+  - name: infra.aap_configuration  # only for applying setup.yml

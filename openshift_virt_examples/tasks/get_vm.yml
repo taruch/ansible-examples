@@ -1,0 +1,32 @@
+---
+- name: Validate VM selection
+  ansible.builtin.assert:
+    that:
+      - vm_name | default('') | trim | length > 0
+      - vm_namespace | default('') | trim | length > 0
+    fail_msg: "vm_name and vm_namespace are required."
+    quiet: true
+
+- name: Look up VirtualMachine {{ vm_namespace ~ '/' ~ vm_name }}
+  kubernetes.core.k8s_info:
+    api_version: kubevirt.io/v1
+    kind: VirtualMachine
+    name: "{{ vm_name }}"
+    namespace: "{{ vm_namespace }}"
+  register: _vm_lookup
+
+- name: Fail if VirtualMachine does not exist
+  ansible.builtin.assert:
+    that: _vm_lookup.resources | length == 1
+    fail_msg: "VirtualMachine {{ vm_namespace }}/{{ vm_name }} not found."
+    quiet: true
+
+- name: Set VM facts
+  ansible.builtin.set_fact:
+    vm_obj: "{{ _vm_lookup.resources[0] }}"
+    vm_status: "{{ _vm_lookup.resources[0].status.printableStatus | default('Unknown') }}"
+    vm_is_running: "{{ (_vm_lookup.resources[0].status.printableStatus | default('')) == 'Running' }}"
+    # Older VMs use the deprecated spec.running boolean instead of spec.runStrategy.
+    vm_run_strategy: >-
+      {{ _vm_lookup.resources[0].spec.runStrategy
+         | default('Always' if (_vm_lookup.resources[0].spec.running | default(false) | bool) else 'Halted') }}

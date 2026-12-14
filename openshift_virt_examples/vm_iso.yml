@@ -1,0 +1,146 @@
+---
+- name: OpenShift Virt | Mount / dismount an ISO
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    iso_action: ""            # mount | dismount
+    iso_pvc_name: ""          # PVC holding the ISO (imported from iso_url if it doesn't exist)
+    iso_url: ""               # optional http(s) URL to import the ISO from
+    iso_pvc_size_gib: 10
+    storage_class: ""
+    cdrom_name: cdrom-iso     # name of the CD-ROM device in the VM spec
+    restart_if_required: "no"
+    import_timeout: 1800
+
+  tasks:
+    - name: Validate inputs
+      ansible.builtin.assert:
+        that:
+          - iso_action in ['mount', 'dismount']
+          - iso_action == 'dismount' or iso_pvc_name | trim | length > 0
+        fail_msg: "iso_action must be mount|dismount; mount requires iso_pvc_name."
+        quiet: true
+
+    - name: Get VM
+      ansible.builtin.include_tasks: tasks/get_vm.yml
+
+    - name: Read current disks and volumes
+      ansible.builtin.set_fact:
+        _disks: "{{ vm_obj.spec.template.spec.domain.devices.disks | default([]) }}"
+        _volumes: "{{ vm_obj.spec.template.spec.volumes | default([]) }}"
+        _cd: "{{ cdrom_name | trim }}"
+
+    - name: Mount ISO
+      when: iso_action == 'mount'
+      block:
+        - name: Fail if {{ _cd }} names a non-CD-ROM disk
+          ansible.builtin.assert:
+            that: >-
+              _cd not in (_disks | map(attribute='name') | list)
+              or (_disks | selectattr('name', 'equalto', _cd) | first).cdrom is defined
+            fail_msg: "{{ _cd }} is an existing non-CD-ROM disk on {{ vm_name }}; choose another cdrom_name."
+            quiet: true
+
+        - name: Look up ISO PVC
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: PersistentVolumeClaim
+            name: "{{ iso_pvc_name | trim }}"
+            namespace: "{{ vm_namespace }}"
+          register: _iso_pvc
+
+        - name: Import ISO from URL
+          when: _iso_pvc.resources | length == 0
+          block:
+            - name: Fail if PVC is missing and no URL was given
+              ansible.builtin.assert:
+                that: iso_url | trim | length > 0
+                fail_msg: "PVC {{ iso_pvc_name }} doesn't exist; provide iso_url to import it."
+                quiet: true
+
+            - name: Create DataVolume from {{ iso_url }}
+              kubernetes.core.k8s:
+                state: present
+                definition:
+                  apiVersion: cdi.kubevirt.io/v1beta1
+                  kind: DataVolume
+                  metadata:
+                    name: "{{ iso_pvc_name | trim }}"
+                    namespace: "{{ vm_namespace }}"
+                  spec:
+                    source:
+                      http:
+                        url: "{{ iso_url | trim }}"
+                    storage: >-
+                      {{ {'resources': {'requests': {'storage': (iso_pvc_size_gib | int) ~ 'Gi'}}}
+                         | combine({'storageClassName': storage_class | trim} if storage_class | trim | length > 0 else {}) }}
+
+            - name: Wait for ISO import
+              kubernetes.core.k8s_info:
+                api_version: cdi.kubevirt.io/v1beta1
+                kind: DataVolume
+                name: "{{ iso_pvc_name | trim }}"
+                namespace: "{{ vm_namespace }}"
+              register: _dv
+              until: (_dv.resources[0].status.phase | default('')) in ['Succeeded', 'Failed']
+              retries: "{{ ((import_timeout | int) / 15) | int }}"
+              delay: 15
+              failed_when: (_dv.resources[0].status.phase | default('')) != 'Succeeded'
+
+        - name: Attach ISO as CD-ROM {{ _cd }}
+          kubernetes.core.k8s:
+            state: patched
+            merge_type: merge
+            definition:
+              apiVersion: kubevirt.io/v1
+              kind: VirtualMachine
+              metadata:
+                name: "{{ vm_name }}"
+                namespace: "{{ vm_namespace }}"
+                resourceVersion: "{{ vm_obj.metadata.resourceVersion }}"
+              spec:
+                template:
+                  spec:
+                    domain:
+                      devices:
+                        # Keep an existing CD-ROM device (swap the disc) or add a new SATA one.
+                        disks: >-
+                          {{ _disks if _cd in (_disks | map(attribute='name') | list)
+                             else _disks + [{'name': _cd, 'cdrom': {'bus': 'sata'}}] }}
+                    volumes: >-
+                      {{ _volumes | rejectattr('name', 'equalto', _cd) | list
+                         + [{'name': _cd, 'persistentVolumeClaim': {'claimName': iso_pvc_name | trim}}] }}
+
+    - name: Dismount ISO
+      when: iso_action == 'dismount'
+      block:
+        - name: Fail if {{ _cd }} is not an attached CD-ROM
+          ansible.builtin.assert:
+            that:
+              - _cd in (_volumes | map(attribute='name') | list)
+              - (_disks | selectattr('name', 'equalto', _cd) | first | default({})).cdrom is defined
+            fail_msg: "{{ vm_name }} has no CD-ROM named {{ _cd }}."
+            quiet: true
+
+        - name: Detach CD-ROM {{ _cd }}
+          kubernetes.core.k8s:
+            state: patched
+            merge_type: merge
+            definition:
+              apiVersion: kubevirt.io/v1
+              kind: VirtualMachine
+              metadata:
+                name: "{{ vm_name }}"
+                namespace: "{{ vm_namespace }}"
+                resourceVersion: "{{ vm_obj.metadata.resourceVersion }}"
+              spec:
+                template:
+                  spec:
+                    domain:
+                      devices:
+                        disks: "{{ _disks | rejectattr('name', 'equalto', _cd) | list }}"
+                    volumes: "{{ _volumes | rejectattr('name', 'equalto', _cd) | list }}"
+
+    - name: Apply or report pending restart
+      ansible.builtin.include_tasks: tasks/apply_changes.yml

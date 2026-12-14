@@ -1,0 +1,28 @@
+---
+# Placeholder: adding/removing NICs needs a secondary network (a NetworkAttachmentDefinition,
+# e.g. a bridged VLAN), which the demo cluster doesn't have. The real implementation patches
+# spec.template.spec.domain.devices.interfaces and spec.template.spec.networks, then uses
+# tasks/apply_changes.yml for hot-plug vs. restart.
+- name: OpenShift Virt | Add / remove a VM network interface (placeholder)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    nic_action: ""            # add | remove
+    nic_name: ""
+    nad_name: ""
+
+  tasks:
+    - name: Get VM
+      ansible.builtin.include_tasks: tasks/get_vm.yml
+
+    - name: Show current interfaces
+      ansible.builtin.debug:
+        msg: "{{ vm_obj.spec.template.spec.domain.devices.interfaces | default([]) | map(attribute='name') | list }}"
+
+    - name: Explain placeholder
+      ansible.builtin.debug:
+        msg: >-
+          Would {{ nic_action | default('add', true) }} interface '{{ nic_name }}'
+          {{- ' on network ' ~ nad_name if nad_name | trim | length > 0 else '' }} for {{ vm_namespace }}/{{ vm_name }}.
+          Not implemented in this demo: it requires a secondary network (NetworkAttachmentDefinition).

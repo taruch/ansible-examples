@@ -1,0 +1,100 @@
+---
+# AAP can't host an interactive VNC session, so this grants a user console access to one VM
+# and returns the OpenShift web console URL (or use `virtctl vnc` / `virtctl console`).
+- name: OpenShift Virt | Grant / revoke remote console access
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    console_action: ""        # grant | revoke
+    console_user: ""          # OpenShift username
+
+  tasks:
+    - name: Validate inputs
+      ansible.builtin.assert:
+        that:
+          - console_action in ['grant', 'revoke']
+          - console_user | trim | length > 0
+        fail_msg: "console_action must be grant|revoke and console_user is required."
+        quiet: true
+
+    - name: Get VM
+      ansible.builtin.include_tasks: tasks/get_vm.yml
+
+    - name: Build object names
+      ansible.builtin.set_fact:
+        _role_name: "vm-console-{{ vm_name }}"
+        _binding_name: >-
+          {{ ('vm-console-' ~ vm_name ~ '-' ~ (console_user | trim | lower | regex_replace('[^a-z0-9-]', '-')))[:63]
+             | regex_replace('-+$', '') }}
+
+    - name: Grant console access
+      when: console_action == 'grant'
+      block:
+        - name: Create Role scoped to {{ vm_name }}
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: rbac.authorization.k8s.io/v1
+              kind: Role
+              metadata:
+                name: "{{ _role_name }}"
+                namespace: "{{ vm_namespace }}"
+                labels:
+                  app.kubernetes.io/managed-by: aap-ocp-virt-day2
+              rules:
+                - apiGroups: [subresources.kubevirt.io]
+                  resources: [virtualmachineinstances/vnc, virtualmachineinstances/console]
+                  resourceNames: ["{{ vm_name }}"]
+                  verbs: [get]
+                # The web console lists VMs to render the VM page; read-only.
+                - apiGroups: [kubevirt.io]
+                  resources: [virtualmachines, virtualmachineinstances]
+                  verbs: [get, list, watch]
+
+        - name: Bind Role to {{ console_user }}
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: rbac.authorization.k8s.io/v1
+              kind: RoleBinding
+              metadata:
+                name: "{{ _binding_name }}"
+                namespace: "{{ vm_namespace }}"
+                labels:
+                  app.kubernetes.io/managed-by: aap-ocp-virt-day2
+              roleRef:
+                apiGroup: rbac.authorization.k8s.io
+                kind: Role
+                name: "{{ _role_name }}"
+              subjects:
+                - apiGroup: rbac.authorization.k8s.io
+                  kind: User
+                  name: "{{ console_user | trim }}"
+
+        - name: Look up OpenShift web console URL
+          kubernetes.core.k8s_info:
+            api_version: config.openshift.io/v1
+            kind: Console
+            name: cluster
+          register: _console_cfg
+          failed_when: false  # needs cluster-scoped read; URL is a convenience only
+
+        - name: Report access details
+          ansible.builtin.debug:
+            msg:
+              - "{{ console_user }} can now open the console of {{ vm_namespace }}/{{ vm_name }}."
+              - >-
+                Web console: {{ (_console_cfg.resources | default([]) | first | default({})).status.consoleURL
+                | default('<openshift-console-url>') }}/k8s/ns/{{ vm_namespace }}/kubevirt.io~v1~VirtualMachine/{{ vm_name }}/console
+              - "CLI: virtctl vnc {{ vm_name }} -n {{ vm_namespace }}   |   virtctl console {{ vm_name }} -n {{ vm_namespace }}"
+              - "{{ 'Note: VM is ' ~ vm_status ~ '; start it before connecting.' if not vm_is_running | bool else '' }}"
+
+    - name: Revoke console access
+      when: console_action == 'revoke'
+      kubernetes.core.k8s:
+        state: absent
+        api_version: rbac.authorization.k8s.io/v1
+        kind: RoleBinding
+        name: "{{ _binding_name }}"
+        namespace: "{{ vm_namespace }}"

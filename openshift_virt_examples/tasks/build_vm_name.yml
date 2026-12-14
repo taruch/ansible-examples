@@ -1,0 +1,58 @@
+---
+# Inputs: vm_agency, vm_role, vm_environment, vm_location, os_image (keys in vars/standards.yml)
+# Sets: std_agency, std_role, std_env, std_location, std_os, vm_namespace_target, new_vm_name
+- name: Validate survey choices against standards
+  ansible.builtin.assert:
+    that:
+      - vm_agency in ocpv_agencies
+      - vm_role in ocpv_roles
+      - vm_environment in ocpv_environments
+      - vm_location in ocpv_locations
+      - os_image in ocpv_os_images
+    fail_msg: "A survey choice doesn't match vars/standards.yml; keep survey choices and standards keys in sync."
+    quiet: true
+
+- name: Resolve standards
+  ansible.builtin.set_fact:
+    std_agency: "{{ ocpv_agencies[vm_agency] }}"
+    std_role: "{{ ocpv_roles[vm_role] }}"
+    std_env: "{{ ocpv_environments[vm_environment] }}"
+    std_location: "{{ ocpv_locations[vm_location] }}"
+    std_os: "{{ ocpv_os_images[os_image] }}"
+    vm_namespace_target: "{{ ocpv_agencies[vm_agency].namespace }}"
+
+- name: List existing VM names in {{ vm_namespace_target }}
+  kubernetes.core.k8s_info:
+    api_version: kubevirt.io/v1
+    kind: VirtualMachine
+    namespace: "{{ vm_namespace_target }}"
+  register: _existing_vms
+
+- name: Build name from pattern and next free sequence number
+  ansible.builtin.set_fact:
+    new_vm_name: >-
+      {%- set tpl = ocpv_name_pattern
+            | replace('{AGENCY}', std_agency.code)
+            | replace('{ROLE}', std_role.code)
+            | replace('{ENV}', std_env.code)
+            | replace('{LOCATION}', std_location.code) | lower -%}
+      {#- lower above also turned {SEQ} into {seq} -#}
+      {%- set taken = _existing_vms.resources | map(attribute='metadata.name') | list -%}
+      {%- set ns = namespace(found='') -%}
+      {%- for i in range(1, 10 ** (ocpv_name_seq_digits | int)) -%}
+        {%- set candidate = tpl | replace('{seq}', ('%0' ~ ocpv_name_seq_digits ~ 'd') | format(i)) -%}
+        {%- if not ns.found and candidate not in taken -%}{%- set ns.found = candidate -%}{%- endif -%}
+      {%- endfor -%}
+      {{ ns.found }}
+
+- name: Validate generated name
+  ansible.builtin.assert:
+    that:
+      - new_vm_name | length > 0
+      - new_vm_name is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
+      - std_os.family != 'windows' or new_vm_name | length <= ocpv_name_max_length_windows | int
+    fail_msg: >-
+      Generated name '{{ new_vm_name }}' is invalid: must be a lowercase DNS label
+      {{- ', max ' ~ ocpv_name_max_length_windows ~ ' chars for Windows' if std_os.family == 'windows' else '' }}
+      (or no free sequence number remains).
+    quiet: true

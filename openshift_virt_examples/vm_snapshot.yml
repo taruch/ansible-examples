@@ -1,0 +1,165 @@
+---
+- name: OpenShift Virt | VM snapshots
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    snapshot_action: ""             # create | revert | delete | list
+    snapshot_name: ""               # create: optional (auto-named); revert: blank = newest; delete: required
+    snapshot_api_version: snapshot.kubevirt.io/v1beta1
+    snapshot_timeout: 600
+
+  tasks:
+    - name: Validate inputs
+      ansible.builtin.assert:
+        that:
+          - snapshot_action in ['create', 'revert', 'delete', 'list']
+          - snapshot_action != 'delete' or snapshot_name | trim | length > 0
+        fail_msg: "snapshot_action must be create|revert|delete|list; delete requires snapshot_name."
+        quiet: true
+
+    - name: Get VM
+      ansible.builtin.include_tasks: tasks/get_vm.yml
+
+    - name: List snapshots in {{ vm_namespace }}
+      kubernetes.core.k8s_info:
+        api_version: "{{ snapshot_api_version }}"
+        kind: VirtualMachineSnapshot
+        namespace: "{{ vm_namespace }}"
+      register: _snaps
+
+    - name: Filter snapshots belonging to {{ vm_name }}
+      ansible.builtin.set_fact:
+        _vm_snaps: >-
+          {{ _snaps.resources | selectattr('spec.source.name', 'equalto', vm_name)
+             | sort(attribute='metadata.creationTimestamp', reverse=true) | list }}
+
+    - name: Show snapshots
+      ansible.builtin.debug:
+        msg: >-
+          {{ _vm_snaps | map(attribute='metadata.name')
+             | zip(_vm_snaps | map(attribute='metadata.creationTimestamp'),
+                   _vm_snaps | map(attribute='status.readyToUse', default=false))
+             | map('join', '  ') | list | default(['(none)'], true) }}
+      when: snapshot_action in ['list', 'revert', 'delete']
+
+    - name: Create snapshot
+      when: snapshot_action == 'create'
+      block:
+        - name: Create VirtualMachineSnapshot
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: "{{ snapshot_api_version }}"
+              kind: VirtualMachineSnapshot
+              metadata:
+                name: >-
+                  {{ snapshot_name | trim if snapshot_name | trim | length > 0
+                     else vm_name ~ '-' ~ now(utc=true).strftime('%Y%m%d%H%M%S') }}
+                namespace: "{{ vm_namespace }}"
+              spec:
+                source:
+                  apiGroup: kubevirt.io
+                  kind: VirtualMachine
+                  name: "{{ vm_name }}"
+            wait: true
+            wait_condition:
+              type: Ready
+              status: "True"
+            wait_timeout: "{{ snapshot_timeout }}"
+          register: _created
+
+        - name: Report snapshot
+          ansible.builtin.debug:
+            msg: >-
+              Created snapshot {{ _created.result.metadata.name }}
+              ({{ 'online' if vm_is_running | bool else 'offline' }}).
+              {{ _created.result.status.indications | default([]) | join(', ') }}
+
+    - name: Revert to snapshot
+      when: snapshot_action == 'revert'
+      block:
+        - name: Select snapshot to revert to
+          ansible.builtin.set_fact:
+            _target_snap: >-
+              {{ snapshot_name | trim if snapshot_name | trim | length > 0
+                 else (_vm_snaps | map(attribute='metadata.name') | first | default('')) }}
+
+        - name: Validate snapshot belongs to {{ vm_name }} and is ready
+          ansible.builtin.assert:
+            that:
+              - _target_snap in (_vm_snaps | map(attribute='metadata.name') | list)
+              - (_vm_snaps | selectattr('metadata.name', 'equalto', _target_snap) | first).status.readyToUse | default(false)
+            fail_msg: "No ready snapshot named '{{ _target_snap }}' exists for {{ vm_name }}."
+            quiet: true
+
+        # Restore requires the VM to be stopped.
+        - name: Stop VM before restore
+          when: vm_status != 'Stopped'
+          block:
+            - name: Send stop request
+              ansible.builtin.include_tasks: tasks/vm_subresource.yml
+              vars:
+                subresource: stop
+              when: vm_run_strategy != 'Halted'
+
+            - name: Wait for Stopped
+              ansible.builtin.include_tasks: tasks/wait_vm_status.yml
+              vars:
+                wait_for_status: Stopped
+
+        - name: Create VirtualMachineRestore
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: "{{ snapshot_api_version }}"
+              kind: VirtualMachineRestore
+              metadata:
+                name: "{{ _target_snap }}-restore-{{ now(utc=true).strftime('%Y%m%d%H%M%S') }}"
+                namespace: "{{ vm_namespace }}"
+              spec:
+                target:
+                  apiGroup: kubevirt.io
+                  kind: VirtualMachine
+                  name: "{{ vm_name }}"
+                virtualMachineSnapshotName: "{{ _target_snap }}"
+            wait: true
+            wait_condition:
+              type: Ready
+              status: "True"
+            wait_timeout: "{{ snapshot_timeout }}"
+
+        - name: Start VM again
+          when: vm_is_running | bool
+          block:
+            - name: Send start request
+              ansible.builtin.include_tasks: tasks/vm_subresource.yml
+              vars:
+                subresource: start
+
+            - name: Wait for Running
+              ansible.builtin.include_tasks: tasks/wait_vm_status.yml
+              vars:
+                wait_for_status: Running
+
+        - name: Report restore
+          ansible.builtin.debug:
+            msg: "Reverted {{ vm_namespace }}/{{ vm_name }} to snapshot {{ _target_snap }}."
+
+    - name: Delete snapshot
+      when: snapshot_action == 'delete'
+      block:
+        - name: Validate snapshot belongs to {{ vm_name }}
+          ansible.builtin.assert:
+            that: snapshot_name | trim in (_vm_snaps | map(attribute='metadata.name') | list)
+            fail_msg: "No snapshot named '{{ snapshot_name | trim }}' exists for {{ vm_name }}."
+            quiet: true
+
+        - name: Delete VirtualMachineSnapshot
+          kubernetes.core.k8s:
+            state: absent
+            api_version: "{{ snapshot_api_version }}"
+            kind: VirtualMachineSnapshot
+            name: "{{ snapshot_name | trim }}"
+            namespace: "{{ vm_namespace }}"
+            wait: true

@@ -1,0 +1,169 @@
+---
+- name: OpenShift Virt | Provision a VM with standard naming and tags
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - vars/standards.yml
+  vars:
+    vm_agency: ""
+    vm_role: ""
+    vm_environment: ""
+    vm_location: ""
+    vm_billing: ""                # free text, e.g. "Cost Center 4410 / Grant ABC"
+    os_image: ""
+    vm_size: u1.medium            # VirtualMachineClusterInstancetype
+    root_disk_gib: ""             # blank = OS default from standards
+    ssh_authorized_key: ""        # Linux only
+    ip_wait_timeout: 900
+
+  tasks:
+    - name: Build VM name
+      ansible.builtin.include_tasks: tasks/build_vm_name.yml
+
+    - name: Require an SSH key for Linux builds
+      ansible.builtin.assert:
+        that: std_os.family != 'linux' or ssh_authorized_key | trim | length > 0
+        fail_msg: "Linux builds need ssh_authorized_key."
+        quiet: true
+
+    - name: Build tags
+      ansible.builtin.set_fact:
+        # Label values allow only [A-Za-z0-9-_.], max 63 chars; the raw billing text goes in an annotation.
+        vm_labels: >-
+          {{ {
+               ocpv_label_prefix ~ '/agency': std_agency.code,
+               ocpv_label_prefix ~ '/role': std_role.code,
+               ocpv_label_prefix ~ '/environment': std_env.code,
+               ocpv_label_prefix ~ '/location': std_location.code,
+               ocpv_label_prefix ~ '/billing': (vm_billing | trim | regex_replace('[^A-Za-z0-9_.-]+', '-')
+                                                | regex_replace('^[^A-Za-z0-9]+|[^A-Za-z0-9]+$', ''))[:63]
+                                                | regex_replace('[^A-Za-z0-9]+$', ''),
+               ocpv_label_prefix ~ '/os': std_os.family
+             } }}
+        vm_annotations: >-
+          {{ { ocpv_label_prefix ~ '/billing-display': vm_billing | trim,
+               'description': 'Provisioned by AAP: ' ~ vm_agency ~ ' / ' ~ vm_role ~ ' / ' ~ vm_environment ~ ' / ' ~ vm_location } }}
+        _disk_gib: "{{ root_disk_gib | default('', true) | string | trim | default(std_os.root_disk_gib, true) }}"
+
+    - name: Select network
+      ansible.builtin.set_fact:
+        _nic_name: "{{ 'default' if std_env.network in ['', 'pod'] else 'bridge-net' }}"
+        _nic: >-
+          {{ {'name': 'default', 'masquerade': {}, 'model': 'virtio'} if std_env.network in ['', 'pod']
+             else {'name': 'bridge-net', 'bridge': {}, 'model': 'virtio'} }}
+        _net: >-
+          {{ {'name': 'default', 'pod': {}} if std_env.network in ['', 'pod']
+             else {'name': 'bridge-net', 'multus': {'networkName': std_env.network}} }}
+
+    - name: Linux cloud-init
+      when: std_os.family == 'linux'
+      ansible.builtin.set_fact:
+        _extra_volumes:
+          - name: cloudinitdisk
+            cloudInitNoCloud:
+              userData: |-
+                #cloud-config
+                hostname: {{ new_vm_name }}
+                user: cloud-user
+                ssh_authorized_keys:
+                  - {{ ssh_authorized_key | trim }}
+
+    - name: Create VirtualMachine {{ vm_namespace_target ~ '/' ~ new_vm_name }}
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: kubevirt.io/v1
+          kind: VirtualMachine
+          metadata:
+            name: "{{ new_vm_name }}"
+            namespace: "{{ vm_namespace_target }}"
+            labels: "{{ vm_labels }}"
+            annotations: "{{ vm_annotations }}"
+          spec:
+            runStrategy: Always
+            instancetype:
+              kind: VirtualMachineClusterInstancetype
+              name: "{{ vm_size }}"
+            preference:
+              kind: VirtualMachineClusterPreference
+              name: "{{ std_os.preference }}"
+            dataVolumeTemplates:
+              - metadata:
+                  name: "{{ new_vm_name }}-root"
+                  labels: "{{ vm_labels }}"
+                spec:
+                  sourceRef:
+                    kind: DataSource
+                    name: "{{ std_os.datasource }}"
+                    namespace: "{{ ocpv_os_images_namespace }}"
+                  storage:
+                    resources:
+                      requests:
+                        storage: "{{ _disk_gib }}Gi"
+            template:
+              metadata:
+                # Propagates to the virt-launcher pod so cost management can report by tag.
+                labels: "{{ vm_labels | combine({'kubevirt.io/domain': new_vm_name}) }}"
+              spec: >-
+                {{ {
+                     'domain': {'devices': {'interfaces': [_nic]}},
+                     'networks': [_net],
+                     'volumes': [{'name': 'rootdisk', 'dataVolume': {'name': new_vm_name ~ '-root'}}]
+                                + (_extra_volumes | default([]))
+                   } | combine({'nodeSelector': std_location.node_selector} if std_location.node_selector | length > 0 else {}) }}
+
+    - name: Wait for VM to be Running
+      ansible.builtin.include_tasks: tasks/wait_vm_status.yml
+      vars:
+        vm_name: "{{ new_vm_name }}"
+        vm_namespace: "{{ vm_namespace_target }}"
+        wait_for_status: Running
+        vm_wait_timeout: 1200
+
+    # Pod-network IPs appear immediately; bridged-NIC IPs come from the guest agent (RHEL includes it;
+    # Windows golden images need the virtio-win guest tools).
+    - name: Wait for an IPv4 address on the VM NIC
+      kubernetes.core.k8s_info:
+        api_version: kubevirt.io/v1
+        kind: VirtualMachineInstance
+        name: "{{ new_vm_name }}"
+        namespace: "{{ vm_namespace_target }}"
+      register: _vmi
+      until: _vm_ip | length > 0
+      retries: "{{ ((ip_wait_timeout | int) / 15) | int }}"
+      delay: 15
+      vars:
+        _vm_ip: >-
+          {{ (_vmi.resources | first | default({})).status.interfaces | default([])
+             | selectattr('name', 'equalto', _nic_name)
+             | map(attribute='ipAddresses', default=[]) | flatten
+             | select('match', '^\d+\.\d+\.\d+\.\d+$') | reject('match', '^169\.254\.')
+             | first | default('') }}
+
+    - name: Record VM IP
+      ansible.builtin.set_fact:
+        new_vm_ip: >-
+          {{ _vmi.resources[0].status.interfaces | selectattr('name', 'equalto', _nic_name)
+             | map(attribute='ipAddresses', default=[]) | flatten
+             | select('match', '^\d+\.\d+\.\d+\.\d+$') | reject('match', '^169\.254\.') | first }}
+
+    - name: Pass VM details to the post-deploy workflow nodes
+      ansible.builtin.set_stats:
+        data:
+          provisioned_vm:
+            name: "{{ new_vm_name }}"
+            hostname: "{{ new_vm_name | upper if std_os.family == 'windows' else new_vm_name }}"
+            namespace: "{{ vm_namespace_target }}"
+            ip: "{{ new_vm_ip }}"
+            os_family: "{{ std_os.family }}"
+            aap_can_connect: "{{ _nic_name != 'default' or ocpv_aap_can_reach_pod_network | bool }}"
+            labels: "{{ vm_labels }}"
+            billing_display: "{{ vm_billing | trim }}"
+
+    - name: Report
+      ansible.builtin.debug:
+        msg:
+          - "Created {{ vm_namespace_target }}/{{ new_vm_name }} ({{ os_image }}, {{ vm_size }}, {{ _disk_gib }}Gi) at {{ new_vm_ip }}"
+          - "Network: {{ std_env.network }}"
+          - "Tags: {{ vm_labels }}"
