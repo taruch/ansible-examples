@@ -428,6 +428,38 @@ controller_templates:
           default: America/New_York
           required: true
 
+  - <<: *jt_common
+    name: "OCP Virt | Day 2 | Delete VM"
+    description: "Delete a VM with its disks, snapshots and console access. Can't be undone."
+    playbook: "openshift_virt_examples/vm_delete.yml"
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: ""
+      spec:
+        - *q_vm_name
+        - *q_vm_namespace
+        - question_name: "Type the VM name again to confirm"
+          question_description: "Deleting a VM can't be undone."
+          type: text
+          variable: confirm_vm_name
+          required: true
+          min: 1
+          max: 63
+        - question_name: "Delete the VM's extra disks?"
+          question_description: "The root disk is always deleted. Disks used by another VM and attached existing PVCs are always kept."
+          type: multiplechoice
+          variable: delete_disks
+          choices: ["yes", "no"]
+          default: "yes"
+          required: true
+        - question_name: "Delete the VM's snapshots?"
+          type: multiplechoice
+          variable: delete_snapshots
+          choices: ["yes", "no"]
+          default: "yes"
+          required: true
+
   # ---- Provisioning (run through the workflow below, not directly) ----
   - <<: *jt_common
     name: "OCP Virt | Build | Create VM"

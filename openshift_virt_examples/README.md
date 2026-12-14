@@ -72,6 +72,7 @@ WinRM enabled and virtio-win guest tools installed.
 | g | Clone VM | `OCP Virt \| Day 2 \| Clone VM` | `vm_clone.yml` |
 | h | Mount / dismount ISO | `OCP Virt \| Day 2 \| ISO Mount / Dismount` | `vm_iso.yml` |
 | i | Schedule CPU / memory increase | `OCP Virt \| Day 2 \| Schedule CPU / Memory` | `vm_schedule_resources.yml` |
+| – | Delete VM (decommission) | `OCP Virt \| Day 2 \| Delete VM` | `vm_delete.yml` |
 
 ## Behavior
 
@@ -99,6 +100,12 @@ hot-plug support grows.
 grants the user `vnc`/`console` access to **that one VM** through a namespaced Role/RoleBinding,
 then prints the web console URL and the `virtctl vnc` / `virtctl console` commands. Run it again
 with `revoke` to remove access.
+
+**Delete VM.** You type the VM name a second time to confirm. The root disk goes with the VM.
+The playbook also deletes the VM's other DataVolume disks, including blank disks from *Add Disk*
+(named `<vm>-disk-*`) that a snapshot revert detached. It also deletes the VM's snapshots and the
+console Role/RoleBindings. Disks still used by another VM, and existing PVCs attached through
+*Add Disk*, are always kept. The next inventory sync removes the host.
 
 **Scheduling (i).** Creates a one-time AAP schedule on the *CPU / Memory* template and passes the
 survey answers through as `extra_data`. If the time is in the past, the schedule is deleted and

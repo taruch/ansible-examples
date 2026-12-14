@@ -1,0 +1,155 @@
+---
+# Delete a VM and the resources these playbooks created for it.
+# The root disk (a dataVolumeTemplate) is owned by the VM, so Kubernetes deletes it with the VM.
+# This playbook also removes, unless told not to:
+#   - DataVolume disks attached to the VM, plus blank disks from vm_storage.yml named
+#     <vm>-disk-* (this catches disks left behind when a snapshot revert detached them)
+#   - the VM's snapshots, which keep using storage after the VM is gone
+#   - the console Role/RoleBindings from vm_console.yml
+# Disks still used by another VM are never deleted, and PVCs attached as "existing" disks are
+# left alone, because they may hold data that isn't this VM's.
+- name: OpenShift Virt | Delete a VM
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    confirm_vm_name: ""        # must equal vm_name
+    delete_disks: "yes"
+    delete_snapshots: "yes"
+    snapshot_api_version: snapshot.kubevirt.io/v1beta1
+    delete_timeout: 300
+
+  tasks:
+    - name: Require the VM name to be typed again
+      ansible.builtin.assert:
+        that: confirm_vm_name | trim == vm_name | default('') | trim
+        fail_msg: "confirm_vm_name ('{{ confirm_vm_name }}') doesn't match vm_name ('{{ vm_name | default('') }}'). Nothing was deleted."
+        quiet: true
+
+    - name: Get VM
+      ansible.builtin.include_tasks: tasks/get_vm.yml
+
+    - name: List VMs in {{ vm_namespace }}
+      kubernetes.core.k8s_info:
+        api_version: kubevirt.io/v1
+        kind: VirtualMachine
+        namespace: "{{ vm_namespace }}"
+      register: _ns_vms
+
+    - name: List DataVolumes in {{ vm_namespace }}
+      kubernetes.core.k8s_info:
+        api_version: cdi.kubevirt.io/v1beta1
+        kind: DataVolume
+        namespace: "{{ vm_namespace }}"
+      register: _ns_dvs
+
+    - name: Work out which disks to delete
+      vars:
+        _volumes: "{{ vm_obj.spec.template.spec.volumes | default([]) }}"
+        _owned: "{{ vm_obj.spec.dataVolumeTemplates | default([]) | map(attribute='metadata.name') | list }}"
+        _attached_dvs: "{{ _volumes | selectattr('dataVolume', 'defined') | map(attribute='dataVolume.name') | list }}"
+        _named_dvs: >-
+          {{ _ns_dvs.resources | map(attribute='metadata.name')
+             | select('match', '^' ~ (vm_name | regex_escape) ~ '-disk-') | list }}
+        # Claim names referenced by every other VM in the namespace
+        _other_vm_claims: >-
+          {%- set claims = [] -%}
+          {%- for vm in _ns_vms.resources if vm.metadata.name != vm_name -%}
+            {%- for v in vm.spec.template.spec.volumes | default([]) -%}
+              {%- if v.dataVolume is defined -%}{%- set _ = claims.append(v.dataVolume.name) -%}{%- endif -%}
+              {%- if v.persistentVolumeClaim is defined -%}{%- set _ = claims.append(v.persistentVolumeClaim.claimName) -%}{%- endif -%}
+            {%- endfor -%}
+          {%- endfor -%}
+          {{ claims }}
+        _candidates: "{{ (_attached_dvs + _named_dvs) | unique | difference(_owned) }}"
+      ansible.builtin.set_fact:
+        _dvs_to_delete: "{{ _candidates | difference(_other_vm_claims) | intersect(_ns_dvs.resources | map(attribute='metadata.name') | list) }}"
+        _dvs_shared: "{{ _candidates | intersect(_other_vm_claims) }}"
+        _pvcs_kept: "{{ _volumes | selectattr('persistentVolumeClaim', 'defined') | map(attribute='persistentVolumeClaim.claimName') | list }}"
+
+    - name: List snapshots in {{ vm_namespace }}
+      kubernetes.core.k8s_info:
+        api_version: "{{ snapshot_api_version }}"
+        kind: VirtualMachineSnapshot
+        namespace: "{{ vm_namespace }}"
+      register: _ns_snaps
+
+    - name: List RoleBindings in {{ vm_namespace }}
+      kubernetes.core.k8s_info:
+        api_version: rbac.authorization.k8s.io/v1
+        kind: RoleBinding
+        namespace: "{{ vm_namespace }}"
+      register: _ns_bindings
+
+    - name: Collect snapshots and console access for {{ vm_name }}
+      ansible.builtin.set_fact:
+        _snaps_to_delete: >-
+          {{ _ns_snaps.resources | selectattr('spec.source.name', 'equalto', vm_name)
+             | map(attribute='metadata.name') | list }}
+        _bindings_to_delete: >-
+          {{ _ns_bindings.resources | selectattr('roleRef.kind', 'equalto', 'Role')
+             | selectattr('roleRef.name', 'equalto', 'vm-console-' ~ vm_name)
+             | map(attribute='metadata.name') | list }}
+
+    - name: Delete VirtualMachine {{ vm_namespace ~ '/' ~ vm_name }}
+      kubernetes.core.k8s:
+        state: absent
+        api_version: kubevirt.io/v1
+        kind: VirtualMachine
+        name: "{{ vm_name }}"
+        namespace: "{{ vm_namespace }}"
+        wait: true
+        wait_timeout: "{{ delete_timeout }}"
+
+    - name: Delete disks
+      when: delete_disks | bool
+      kubernetes.core.k8s:
+        state: absent
+        api_version: cdi.kubevirt.io/v1beta1
+        kind: DataVolume
+        name: "{{ item }}"
+        namespace: "{{ vm_namespace }}"
+        wait: true
+        wait_timeout: "{{ delete_timeout }}"
+      loop: "{{ _dvs_to_delete }}"
+
+    - name: Delete snapshots
+      when: delete_snapshots | bool
+      kubernetes.core.k8s:
+        state: absent
+        api_version: "{{ snapshot_api_version }}"
+        kind: VirtualMachineSnapshot
+        name: "{{ item }}"
+        namespace: "{{ vm_namespace }}"
+      loop: "{{ _snaps_to_delete }}"
+
+    - name: Delete console RoleBindings
+      kubernetes.core.k8s:
+        state: absent
+        api_version: rbac.authorization.k8s.io/v1
+        kind: RoleBinding
+        name: "{{ item }}"
+        namespace: "{{ vm_namespace }}"
+      loop: "{{ _bindings_to_delete }}"
+
+    - name: Delete console Role
+      kubernetes.core.k8s:
+        state: absent
+        api_version: rbac.authorization.k8s.io/v1
+        kind: Role
+        name: "vm-console-{{ vm_name }}"
+        namespace: "{{ vm_namespace }}"
+
+    - name: Report result
+      ansible.builtin.debug:
+        msg: "{{ _report | select | list }}"
+      vars:
+        _report:
+          - "Deleted {{ vm_namespace }}/{{ vm_name }} (was {{ vm_status }}) and its root disk."
+          - "{{ ('Deleted disks: ' ~ _dvs_to_delete | join(', ')) if delete_disks | bool and _dvs_to_delete else '' }}"
+          - "{{ ('Kept disks (delete_disks=no): ' ~ _dvs_to_delete | join(', ')) if not delete_disks | bool and _dvs_to_delete else '' }}"
+          - "{{ ('Kept disks still used by another VM: ' ~ _dvs_shared | join(', ')) if _dvs_shared else '' }}"
+          - "{{ ('Kept existing PVCs: ' ~ _pvcs_kept | join(', ')) if _pvcs_kept else '' }}"
+          - "{{ ('Deleted snapshots: ' ~ _snaps_to_delete | join(', ')) if delete_snapshots | bool and _snaps_to_delete else '' }}"
+          - "{{ ('Kept snapshots (delete_snapshots=no): ' ~ _snaps_to_delete | join(', ')) if not delete_snapshots | bool and _snaps_to_delete else '' }}"
+          - "{{ ('Removed console access for: ' ~ _bindings_to_delete | join(', ')) if _bindings_to_delete else '' }}"
