@@ -25,7 +25,7 @@ default_vm_namespace: "openshift-cnv"
 # Provisioning workflow only:
 linux_machine_credential: "OCP Virt Linux cloud-user"   # MUST already exist (SSH key for cloud-user)
 windows_machine_credential: "OCP Virt Windows Admin"    # MUST already exist (golden image local admin)
-ad_join_credential: "AD Domain Join Accounts"           # create after setup; type defined below
+ad_join_credential: "AD Domain Join Accounts"           # created below with placeholder accounts
 
 # ---------------------------------------------------------------------------
 # Shared survey questions
@@ -106,6 +106,20 @@ controller_credential_types:
     injectors:
       extra_vars:
         ad_join_accounts: !unsafe "{{ accounts }}"
+
+# Placeholder accounts so the Windows template can be created and the demo preview has data.
+# update_secrets: false keeps real values once someone edits the credential in AAP.
+controller_credentials:
+  - name: "{{ ad_join_credential }}"
+    description: "Join accounts for all agency AD domains (placeholder values)"
+    organization: "{{ target_organization }}"
+    credential_type: "AD Domain Join Accounts"
+    update_secrets: false
+    inputs:
+      accounts: |
+        dot.example.gov: {username: svc-join-dot, password: CHANGEME}
+        dor.example.gov: {username: svc-join-dor, password: CHANGEME}
+        dhs.example.gov: {username: svc-join-dhs, password: CHANGEME}
 
 # ---------------------------------------------------------------------------
 # Job templates

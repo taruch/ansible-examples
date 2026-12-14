@@ -1,0 +1,15 @@
+---
+# Applies setup.yml in this directory. Pass aap_hostname, aap_username, aap_password,
+# aap_validate_certs as extra vars.
+- name: Configure AAP for OpenShift Virt provisioning and day-2
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Load configuration
+      ansible.builtin.include_vars: setup.yml
+
+    - name: Apply configuration
+      ansible.builtin.include_role:
+        name: infra.aap_configuration.dispatch
+      vars:
+        controller_dependency_check: false  # noqa: var-naming[no-role-prefix]

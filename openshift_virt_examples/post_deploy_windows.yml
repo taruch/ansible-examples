@@ -8,19 +8,37 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  vars_files:
+    - vars/standards.yml
   tasks:
     - name: Skip non-Windows builds
       ansible.builtin.meta: end_play
       when: provisioned_vm.os_family | default('') != 'windows'
 
-    - name: Skip when AAP can't reach the VM
+    # Without a reachable VM (or an AD domain), still prove the agency -> domain selection.
+    - name: Preview domain join when AAP can't reach the VM
       when: not provisioned_vm.aap_can_connect | default(true) | bool
       block:
-        - name: Explain skip
+        - name: Resolve domain settings for agency {{ vm_agency }}
+          ansible.builtin.set_fact:
+            _preview_agency: "{{ ocpv_agencies[vm_agency] }}"
+            _preview_accounts: "{{ ad_join_accounts | default('{}') | from_yaml }}"
+          no_log: true
+
+        - name: Show the domain join that would run
           ansible.builtin.debug:
-            msg: >-
-              {{ provisioned_vm.name }} ({{ provisioned_vm.ip }}) is on the cluster pod network, which AAP
-              can't reach from outside the cluster. Post-deploy runs once VMs use a bridged VLAN network.
+            msg:
+              - "PREVIEW ONLY: {{ provisioned_vm.name }} ({{ provisioned_vm.ip }}) is on the pod network, which AAP can't reach from outside the cluster."
+              - "Agency:        {{ vm_agency }} ({{ _preview_agency.description }})"
+              - "Computer name: {{ provisioned_vm.hostname }}"
+              - "AD domain:     {{ _preview_agency.ad_domain }}  (1 of {{ ocpv_agencies | length }} configured)"
+              - "Domain ctrl:   {{ _preview_agency.ad_dc }}"
+              - "Target OU:     {{ _preview_agency.ad_ou }}"
+              - >-
+                Join account:  {{ _preview_accounts[_preview_agency.ad_domain].username ~ '@' ~ _preview_agency.ad_domain
+                if _preview_accounts[_preview_agency.ad_domain].username is defined
+                else 'MISSING - add ' ~ _preview_agency.ad_domain ~ ' to the AD Domain Join Accounts credential' }}
+              - "Next steps:    rename + join (microsoft.ad.membership), reboot, verify membership, write tags to HKLM:\\SOFTWARE\\VMMetadata"
 
         - name: End play
           ansible.builtin.meta: end_play

@@ -40,8 +40,11 @@ workflow survey choices in `setup.yml` matching its keys.
   `default/vlan-prod`): the VM gets an address on the data-center network, VMware-style, and
   post-deploy runs.
 - **Pod network** (`network: pod`, the default here): AAP can only reach the VM if AAP runs inside
-  the same cluster (`ocpv_aap_can_reach_pod_network: true`). Otherwise both post-deploy nodes log
-  why they skipped and the workflow still succeeds.
+  the same cluster (`ocpv_aap_can_reach_pod_network: true`). Otherwise both post-deploy nodes skip
+  connecting to the VM and the workflow still succeeds. Post-Deploy Windows prints a **preview**
+  instead: the agency's AD domain, DC and OU, the computer name, and which join account it picked
+  from the credential. The password is never shown. This shows the domain is chosen correctly
+  without needing an AD domain or a reachable VM.
 
 The demo cluster has no bridged VLANs and AAP runs outside it. So the live demo shows naming,
 tagging and the per-agency namespace, and post-deploy is shown as code.
@@ -120,11 +123,14 @@ AAP:
 
 1. Edit the **Tunables** block at the top of `setup.yml` (organization, credential names, EE,
    SCM URL, default namespace).
-2. Apply it with the repo's dispatcher:
+2. Make sure these already exist in AAP under the names set in the tunables: the OpenShift API
+   credential, the AAP credential, the Linux and Windows machine credentials, the inventory, and
+   the execution environment. `setup.yml` creates everything else, including the
+   *AD Domain Join Accounts* credential with placeholder accounts.
+3. Apply it:
 
    ```bash
-   cp openshift_virt_examples/setup.yml controller_setup/setup.yml
-   ansible-navigator run -mstdout controller_setup/configure_aap.yml \
+   ansible-navigator run -mstdout openshift_virt_examples/configure_aap.yml \
      -e aap_hostname=... -e aap_username=... -e aap_password=... -e aap_validate_certs=false
    ```
 
