@@ -15,7 +15,7 @@
 # Tunables
 # ---------------------------------------------------------------------------
 target_organization: "Default"
-target_inventory: "Demo Inventory"            # any inventory; plays run on localhost
+ocpv_inventory: "OCP Virt VMs"                # created below; synced from inventory.kubevirt.yml
 openshift_credential: "OpenShift Credential"  # MUST already exist
 aap_credential: "AAP Credential"              # MUST already exist
 ocpv_execution_environment: "Default execution environment"
@@ -59,7 +59,7 @@ _q_restart: &q_restart
 _jt_base: &jt_base
   organization: "{{ target_organization }}"
   project: "OCP Virt Day 2"
-  inventory: "{{ target_inventory }}"
+  inventory: "{{ ocpv_inventory }}"
   execution_environment: "{{ ocpv_execution_environment }}"
   job_type: run
   allow_simultaneous: true
@@ -84,6 +84,26 @@ controller_projects:
     scm_update_on_launch: true
     scm_update_cache_timeout: 120
     scm_delete_on_update: false
+
+# Plays run on localhost, so the templates don't need hosts. The inventory exists so provisioned
+# VMs show up in AAP, grouped by their tags. update_on_launch syncs it when any template using it
+# launches, including the workflow's post-deploy nodes, so a new VM appears right after its build.
+controller_inventories:
+  - name: "{{ ocpv_inventory }}"
+    description: "VMs in the agency namespaces, grouped by tag"
+    organization: "{{ target_organization }}"
+
+controller_inventory_sources:
+  - name: "OCP Virt agency namespaces"
+    inventory: "{{ ocpv_inventory }}"
+    organization: "{{ target_organization }}"
+    source: scm
+    source_project: "OCP Virt Day 2"
+    source_path: openshift_virt_examples/inventory.kubevirt.yml
+    credential: "{{ openshift_credential }}"
+    overwrite: true
+    update_on_launch: true
+    update_cache_timeout: 30
 
 controller_labels:
   - name: openshift-virt

@@ -1,0 +1,28 @@
+---
+# Inventory source for VMs built by the provisioning workflow. setup.yml attaches it to the
+# "OCP Virt VMs" inventory with update_on_launch, so new VMs appear on the next job launch.
+# Keep namespaces in step with ocpv_agencies[*].namespace and the label prefix in step with
+# ocpv_label_prefix (vars/standards.yml); inventory files can't read playbook vars.
+plugin: redhat.openshift_virtualization.kubevirt
+strict: false
+connections:
+  - namespaces:
+      - vms-dot
+      - vms-dor
+      - vms-dhs
+compose:
+  ansible_user: "'cloud-user' if vmi_labels['vm.example.gov/os'] | default('') == 'linux' else 'Administrator'"
+# One group per tag value, e.g. agency_dot, role_web, environment_d, billing_CC_1234_Transportation_IT.
+keyed_groups:
+  - key: vmi_labels['vm.example.gov/agency']
+    prefix: agency
+  - key: vmi_labels['vm.example.gov/role']
+    prefix: role
+  - key: vmi_labels['vm.example.gov/environment']
+    prefix: environment
+  - key: vmi_labels['vm.example.gov/location']
+    prefix: location
+  - key: vmi_labels['vm.example.gov/billing']
+    prefix: billing
+  - key: vmi_labels['vm.example.gov/os']
+    prefix: os

@@ -35,6 +35,13 @@ All standards live in `vars/standards.yml`: agencies, roles, environments, locat
 domains, networks and activation keys. To change the convention, edit that file and keep the
 workflow survey choices in `setup.yml` matching its keys.
 
+**Inventory.** The templates use the *OCP Virt VMs* inventory, synced from
+`inventory.kubevirt.yml`. That source covers the agency namespaces and creates a group per tag
+value (`agency_dot`, `role_web`, `environment_d`, `billing_...`). It syncs whenever a template
+using it launches, so a VM appears in AAP as soon as the workflow's post-deploy nodes start. If you
+add an agency or change `ocpv_label_prefix`, update `inventory.kubevirt.yml` too. The plugin lists
+running VMs, so a stopped VM (like an unstarted clone) appears once it's started.
+
 **Networking and reachability.** Post-deploy needs AAP to connect to the VM over SSH or WinRM.
 - **Bridged VLAN** (set an environment's `network` to a NetworkAttachmentDefinition like
   `default/vlan-prod`): the VM gets an address on the data-center network, VMware-style, and
@@ -124,9 +131,9 @@ AAP:
 1. Edit the **Tunables** block at the top of `setup.yml` (organization, credential names, EE,
    SCM URL, default namespace).
 2. Make sure these already exist in AAP under the names set in the tunables: the OpenShift API
-   credential, the AAP credential, the Linux and Windows machine credentials, the inventory, and
-   the execution environment. `setup.yml` creates everything else, including the
-   *AD Domain Join Accounts* credential with placeholder accounts.
+   credential, the AAP credential, the Linux and Windows machine credentials, and the execution
+   environment. `setup.yml` creates everything else, including the *OCP Virt VMs* inventory and
+   the *AD Domain Join Accounts* credential with placeholder accounts.
 3. Apply it:
 
    ```bash
