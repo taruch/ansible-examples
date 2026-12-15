@@ -1,5 +1,7 @@
 ---
-- name: Record current VMI uid
+# kubevirt_vm's own wait for a restart can return before the reboot (the VM may still report Ready),
+# so wait for a new instance instead.
+- name: Record current VM instance
   kubernetes.core.k8s_info:
     api_version: kubevirt.io/v1
     kind: VirtualMachineInstance
@@ -7,12 +9,19 @@
     namespace: "{{ vm_namespace }}"
   register: _vmi_before
 
-- name: Restart VM
-  ansible.builtin.include_tasks: vm_subresource.yml
-  vars:
-    subresource: restart
+- name: Fail if VM is not running
+  ansible.builtin.assert:
+    that: _vmi_before.resources | length > 0
+    fail_msg: "{{ vm_namespace }}/{{ vm_name }} isn't running. Start it instead."
+    quiet: true
 
-- name: Wait for a new VMI to be running
+- name: Restart VM
+  redhat.openshift_virtualization.kubevirt_vm:
+    name: "{{ vm_name }}"
+    namespace: "{{ vm_namespace }}"
+    state: restarted
+
+- name: Wait for a new instance to be running
   kubernetes.core.k8s_info:
     api_version: kubevirt.io/v1
     kind: VirtualMachineInstance
@@ -20,8 +29,8 @@
     namespace: "{{ vm_namespace }}"
   register: _vmi_after
   until: >-
-    _vmi_after.resources | length > 0 and
-    _vmi_after.resources[0].metadata.uid != (_vmi_before.resources | map(attribute='metadata.uid') | first | default('')) and
-    (_vmi_after.resources[0].status.phase | default('')) == 'Running'
-  retries: "{{ ((vm_wait_timeout | default(600) | int) / 10) | int }}"
+    _vmi_after.resources | length > 0
+    and _vmi_after.resources[0].metadata.uid != _vmi_before.resources[0].metadata.uid
+    and _vmi_after.resources[0].status.phase | default('') == 'Running'
+  retries: 60
   delay: 10

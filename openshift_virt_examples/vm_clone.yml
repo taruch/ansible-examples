@@ -69,35 +69,16 @@
           | map(attribute='message', default='') | select | join('; ') }}
       when: _clone_status.resources[0].status.phase == 'Failed'
 
-    # vm_name is a survey extra var and can't be overridden here, so the shared
-    # tasks (which act on vm_name) would hit the source VM. Address the clone explicitly.
+    # vm_name is a survey extra var and can't be overridden, so address the clone by clone_name.
+    # run_strategy Always also clears the deprecated spec.running if it was copied from the source.
     - name: Start the clone
       when: start_clone | bool
-      block:
-        - name: Set clone runStrategy to Always
-          kubernetes.core.k8s:
-            state: patched
-            merge_type: merge
-            definition:
-              apiVersion: kubevirt.io/v1
-              kind: VirtualMachine
-              metadata:
-                name: "{{ clone_name | trim }}"
-                namespace: "{{ vm_namespace }}"
-              spec:
-                running: null  # drop deprecated field if copied from source; it conflicts with runStrategy
-                runStrategy: Always
-
-        - name: Wait for clone to be Running
-          kubernetes.core.k8s_info:
-            api_version: kubevirt.io/v1
-            kind: VirtualMachine
-            name: "{{ clone_name | trim }}"
-            namespace: "{{ vm_namespace }}"
-          register: _clone_vm
-          until: ((_clone_vm.resources | first | default({})).status.printableStatus | default('')) == 'Running'
-          retries: 60
-          delay: 10
+      redhat.openshift_virtualization.kubevirt_vm:
+        name: "{{ clone_name | trim }}"
+        namespace: "{{ vm_namespace }}"
+        run_strategy: Always
+        wait: true
+        wait_timeout: 600
 
     - name: Report result
       ansible.builtin.debug:

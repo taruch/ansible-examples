@@ -3,6 +3,8 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  vars_files:
+    - vars/standards.yml
   vars:
     disk_source: ""           # new | existing
     disk_name: ""             # name of the disk in the VM; for new disks also the DataVolume name
@@ -48,6 +50,8 @@
           metadata:
             name: "{{ _disk }}"
             namespace: "{{ vm_namespace }}"
+            # Lets vm_delete.yml find the VM's disks, even ones a snapshot revert detached.
+            labels: "{{ {ocpv_label_prefix ~ '/vm': vm_name} }}"
           spec:
             source:
               blank: {}
@@ -75,19 +79,36 @@
           {{ {'dataVolume': {'name': _disk, 'hotpluggable': true}} if disk_source == 'new'
              else {'persistentVolumeClaim': {'claimName': existing_pvc_name | trim, 'hotpluggable': true}} }}
 
-    # Running VM: hot-plug. The VM-level addvolume call also persists the disk to the VM spec.
+    # Running VM: hot-plug. No module supports KubeVirt's addvolume call, so call the API with the
+    # OpenShift credential's K8S_AUTH_* variables. addvolume also persists the disk to the VM spec.
     - name: Hot-plug disk into running VM
       when: vm_is_running | bool
-      ansible.builtin.include_tasks: tasks/vm_subresource.yml
-      vars:
-        subresource: addvolume
-        subresource_body:
+      ansible.builtin.uri:
+        url: >-
+          {{ lookup('ansible.builtin.env', 'K8S_AUTH_HOST') | regex_replace('/+$', '') }}/apis/subresources.kubevirt.io/v1/namespaces/{{
+          vm_namespace }}/virtualmachines/{{ vm_name }}/addvolume
+        method: PUT
+        headers:
+          Authorization: "Bearer {{ lookup('ansible.builtin.env', 'K8S_AUTH_API_KEY') }}"
+        validate_certs: "{{ lookup('ansible.builtin.env', 'K8S_AUTH_VERIFY_SSL') | default('true', true) | bool }}"
+        body_format: json
+        body:
           name: "{{ _disk }}"
           disk:
             name: "{{ _disk }}"
             disk:
               bus: scsi  # hot-plugged disks must use scsi
           volumeSource: "{{ _hotplug_source }}"
+        status_code: [200, 202]
+      register: _hotplug
+      changed_when: true
+      failed_when: false
+      no_log: true  # the headers hold the bearer token
+
+    - name: Fail if the hot-plug was rejected
+      when: vm_is_running | bool and _hotplug.status | default(0) not in [200, 202]
+      ansible.builtin.fail:
+        msg: "Hot-plug failed (HTTP {{ _hotplug.status | default('n/a') }}): {{ _hotplug.json.message | default(_hotplug.msg | default('unknown error')) }}"
 
     - name: Add disk to stopped VM spec
       when: not vm_is_running | bool

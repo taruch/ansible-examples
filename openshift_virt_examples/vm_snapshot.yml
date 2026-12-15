@@ -95,18 +95,12 @@
 
         # Restore requires the VM to be stopped.
         - name: Stop VM before restore
-          when: vm_status != 'Stopped'
-          block:
-            - name: Send stop request
-              ansible.builtin.include_tasks: tasks/vm_subresource.yml
-              vars:
-                subresource: stop
-              when: vm_run_strategy != 'Halted'
-
-            - name: Wait for Stopped
-              ansible.builtin.include_tasks: tasks/wait_vm_status.yml
-              vars:
-                wait_for_status: Stopped
+          redhat.openshift_virtualization.kubevirt_vm:
+            name: "{{ vm_name }}"
+            namespace: "{{ vm_namespace }}"
+            state: stopped
+            wait: true
+            wait_timeout: 600
 
         - name: Create VirtualMachineRestore
           kubernetes.core.k8s:
@@ -131,16 +125,12 @@
 
         - name: Start VM again
           when: vm_is_running | bool
-          block:
-            - name: Send start request
-              ansible.builtin.include_tasks: tasks/vm_subresource.yml
-              vars:
-                subresource: start
-
-            - name: Wait for Running
-              ansible.builtin.include_tasks: tasks/wait_vm_status.yml
-              vars:
-                wait_for_status: Running
+          redhat.openshift_virtualization.kubevirt_vm:
+            name: "{{ vm_name }}"
+            namespace: "{{ vm_namespace }}"
+            state: started
+            wait: true
+            wait_timeout: 600
 
         - name: Report restore
           ansible.builtin.debug:

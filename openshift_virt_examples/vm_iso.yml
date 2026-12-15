@@ -75,18 +75,11 @@
                     storage: >-
                       {{ {'resources': {'requests': {'storage': (iso_pvc_size_gib | int) ~ 'Gi'}}}
                          | combine({'storageClassName': storage_class | trim} if storage_class | trim | length > 0 else {}) }}
-
-            - name: Wait for ISO import
-              kubernetes.core.k8s_info:
-                api_version: cdi.kubevirt.io/v1beta1
-                kind: DataVolume
-                name: "{{ iso_pvc_name | trim }}"
-                namespace: "{{ vm_namespace }}"
-              register: _dv
-              until: (_dv.resources[0].status.phase | default('')) in ['Succeeded', 'Failed']
-              retries: "{{ ((import_timeout | int) / 15) | int }}"
-              delay: 15
-              failed_when: (_dv.resources[0].status.phase | default('')) != 'Succeeded'
+                wait: true              # until the import finishes
+                wait_condition:
+                  type: Ready
+                  status: "True"
+                wait_timeout: "{{ import_timeout }}"
 
         - name: Attach ISO as CD-ROM {{ _cd }}
           kubernetes.core.k8s:

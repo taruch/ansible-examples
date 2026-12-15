@@ -141,7 +141,8 @@ Cluster:
 AAP:
 - Credential of type **OpenShift or Kubernetes API Bearer Token**.
 - Credential of type **Red Hat Ansible Automation Platform** (scheduling template only).
-- An execution environment containing `kubernetes.core`, `ansible.controller`, and the Python
+- An execution environment containing `kubernetes.core`, `redhat.openshift_virtualization` 2.3.0 or
+  later, `ansible.controller`, and the Python
   `kubernetes` library. See `collections/requirements.yml`. Bake these into the EE rather than
   installing them at project sync.
 
@@ -178,5 +179,6 @@ ansible-playbook openshift_virt_examples/vm_power.yml \
   and takes the first one, so it actually restores the **oldest** snapshot. `vm_snapshot.yml`
   restores a named snapshot, or the newest one if the name is blank.
 - product-demos uses the deprecated `snapshot.kubevirt.io/v1alpha1` API and the `spec.running` field,
-  and it stops the VM to take a snapshot. These playbooks use `v1beta1`, the start/stop/restart
-  subresources (which handle both `running` and `runStrategy`), and take snapshots online.
+  and it stops the VM to take a snapshot. These playbooks use `v1beta1`, start/stop/restart VMs with
+  `redhat.openshift_virtualization.kubevirt_vm` (which handles both `running` and `runStrategy`), and
+  take snapshots online.

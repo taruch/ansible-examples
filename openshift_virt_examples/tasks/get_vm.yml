@@ -26,7 +26,3 @@
     vm_obj: "{{ _vm_lookup.resources[0] }}"
     vm_status: "{{ _vm_lookup.resources[0].status.printableStatus | default('Unknown') }}"
     vm_is_running: "{{ (_vm_lookup.resources[0].status.printableStatus | default('')) == 'Running' }}"
-    # Older VMs use the deprecated spec.running boolean instead of spec.runStrategy.
-    vm_run_strategy: >-
-      {{ _vm_lookup.resources[0].spec.runStrategy
-         | default('Always' if (_vm_lookup.resources[0].spec.running | default(false) | bool) else 'Halted') }}

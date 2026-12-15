@@ -4,6 +4,8 @@
 collections:
   - name: kubernetes.core
     version: ">=3.0.0"
+  - name: redhat.openshift_virtualization  # kubevirt_vm start/stop/restart (needs >=2.3.0) and the inventory plugin
+    version: ">=2.3.0"
   - name: ansible.controller
   - name: community.general        # redhat_subscription (Linux post-deploy)
   - name: microsoft.ad             # membership (Windows post-deploy)

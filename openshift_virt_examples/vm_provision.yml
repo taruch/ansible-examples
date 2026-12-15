@@ -16,6 +16,14 @@
     root_disk_gib: ""             # blank = OS default from standards
     ssh_authorized_key: ""        # Linux only
     ip_wait_timeout: 900
+    # First real IPv4 address on the VM's NIC, from the instance status (_vmi, registered below).
+    # Pod-network IPs appear at once; bridged-NIC IPs come from the guest agent.
+    _vm_ip: >-
+      {{ (_vmi.resources | first | default({})).status.interfaces | default([])
+         | selectattr('name', 'equalto', _nic_name)
+         | map(attribute='ipAddresses', default=[]) | flatten
+         | select('match', '^\d+\.\d+\.\d+\.\d+$') | reject('match', '^169\.254\.')
+         | first | default('') }}
 
   tasks:
     - name: Build VM name
@@ -123,17 +131,13 @@
                      'volumes': [{'name': 'rootdisk', 'dataVolume': {'name': new_vm_name ~ '-root'}}]
                                 + (_extra_volumes | default([]))
                    } | combine({'nodeSelector': std_location.node_selector} if std_location.node_selector | length > 0 else {}) }}
+        wait: true                # until the VM is Ready (disk imported, VM booted)
+        wait_condition:
+          type: Ready
+          status: "True"
+        wait_timeout: 1200
 
-    - name: Wait for VM to be Running
-      ansible.builtin.include_tasks: tasks/wait_vm_status.yml
-      vars:
-        vm_name: "{{ new_vm_name }}"
-        vm_namespace: "{{ vm_namespace_target }}"
-        wait_for_status: Running
-        vm_wait_timeout: 1200
-
-    # Pod-network IPs appear immediately; bridged-NIC IPs come from the guest agent (RHEL includes it;
-    # Windows golden images need the virtio-win guest tools).
+    # Windows golden images need the virtio-win guest tools for the guest agent to report an IP.
     - name: Wait for an IPv4 address on the VM NIC
       kubernetes.core.k8s_info:
         api_version: kubevirt.io/v1
@@ -144,20 +148,10 @@
       until: _vm_ip | length > 0
       retries: "{{ ((ip_wait_timeout | int) / 15) | int }}"
       delay: 15
-      vars:
-        _vm_ip: >-
-          {{ (_vmi.resources | first | default({})).status.interfaces | default([])
-             | selectattr('name', 'equalto', _nic_name)
-             | map(attribute='ipAddresses', default=[]) | flatten
-             | select('match', '^\d+\.\d+\.\d+\.\d+$') | reject('match', '^169\.254\.')
-             | first | default('') }}
 
     - name: Record VM IP
       ansible.builtin.set_fact:
-        new_vm_ip: >-
-          {{ _vmi.resources[0].status.interfaces | selectattr('name', 'equalto', _nic_name)
-             | map(attribute='ipAddresses', default=[]) | flatten
-             | select('match', '^\d+\.\d+\.\d+\.\d+$') | reject('match', '^169\.254\.') | first }}
+        new_vm_ip: "{{ _vm_ip }}"
 
     - name: Pass VM details to the post-deploy workflow nodes
       ansible.builtin.set_stats:

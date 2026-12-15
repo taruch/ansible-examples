@@ -7,66 +7,24 @@
     power_action: ""  # start | stop | restart | force-stop
 
   tasks:
-    - name: Validate power action
-      ansible.builtin.assert:
-        that: power_action in ['start', 'stop', 'restart', 'force-stop']
-        fail_msg: "power_action must be one of: start, stop, restart, force-stop"
-        quiet: true
-
+    # kubevirt_vm would create an empty VM if the name were wrong, so check it exists first.
     - name: Get VM
       ansible.builtin.include_tasks: tasks/get_vm.yml
 
-    - name: Start VM
-      when: power_action == 'start'
-      block:
-        - name: Fail if VM should already be running but is not
-          ansible.builtin.fail:
-            msg: >-
-              VM has runStrategy {{ vm_run_strategy }} but status is {{ vm_status }}.
-              Check VM events in the OpenShift console.
-          when:
-            - not vm_is_running | bool
-            - vm_run_strategy not in ['Halted', 'Manual']
-
-        - name: Send start request
-          ansible.builtin.include_tasks: tasks/vm_subresource.yml
-          vars:
-            subresource: start
-          when: not vm_is_running | bool
-
-        - name: Wait for Running
-          ansible.builtin.include_tasks: tasks/wait_vm_status.yml
-          vars:
-            wait_for_status: Running
-
-    - name: Stop VM
-      when: power_action in ['stop', 'force-stop']
-      block:
-        - name: Send stop request
-          ansible.builtin.include_tasks: tasks/vm_subresource.yml
-          vars:
-            subresource: stop
-            # gracePeriod 0 also unsticks a VM hanging in Stopping
-            subresource_body: "{{ {'gracePeriod': 0} if power_action == 'force-stop' else {} }}"
-          when: >-
-            vm_status != 'Stopped' and
-            (power_action == 'force-stop' or vm_run_strategy != 'Halted')
-
-        - name: Wait for Stopped
-          ansible.builtin.include_tasks: tasks/wait_vm_status.yml
-          vars:
-            wait_for_status: Stopped
-
     - name: Restart VM
       when: power_action == 'restart'
-      block:
-        - name: Fail if VM is not running
-          ansible.builtin.fail:
-            msg: "VM is {{ vm_status }}, not Running. Use power_action=start instead."
-          when: not vm_is_running | bool
+      ansible.builtin.include_tasks: tasks/restart_vm.yml
 
-        - name: Restart and wait for new instance
-          ansible.builtin.include_tasks: tasks/restart_vm.yml
+    # A VM that's already started or stopped reports "ok", not "changed".
+    - name: Start or stop VM
+      when: power_action != 'restart'
+      redhat.openshift_virtualization.kubevirt_vm:
+        name: "{{ vm_name }}"
+        namespace: "{{ vm_namespace }}"
+        state: "{{ 'started' if power_action == 'start' else 'stopped' }}"
+        grace_period_seconds: "{{ 0 if power_action == 'force-stop' else omit }}"  # 0 also frees a VM stuck stopping
+        wait: true
+        wait_timeout: 600
 
     - name: Report result
       ansible.builtin.debug:
