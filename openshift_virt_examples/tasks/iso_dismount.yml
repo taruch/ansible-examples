@@ -1,0 +1,28 @@
+---
+# Called by vm_iso.yml. Removes the CD-ROM device and its volume; the ISO PVC is kept.
+- name: Fail if the CD-ROM isn't attached
+  ansible.builtin.assert:
+    that:
+      - _cd in (_volumes | map(attribute='name') | list)
+      - (_disks | selectattr('name', 'equalto', _cd) | first | default({})).cdrom is defined
+    fail_msg: "{{ vm_name }} has no CD-ROM named {{ _cd }}."
+    quiet: true
+
+- name: Detach the CD-ROM
+  kubernetes.core.k8s:
+    state: patched
+    merge_type: merge
+    definition:
+      apiVersion: kubevirt.io/v1
+      kind: VirtualMachine
+      metadata:
+        name: "{{ vm_name }}"
+        namespace: "{{ vm_namespace }}"
+        resourceVersion: "{{ vm_obj.metadata.resourceVersion }}"
+      spec:
+        template:
+          spec:
+            domain:
+              devices:
+                disks: "{{ _disks | rejectattr('name', 'equalto', _cd) | list }}"
+            volumes: "{{ _volumes | rejectattr('name', 'equalto', _cd) | list }}"

@@ -6,18 +6,22 @@
   vars_files:
     - vars/standards.yml
   vars:
-    vm_agency: ""
-    vm_role: ""
-    vm_environment: ""
-    vm_location: ""
-    vm_billing: ""                # free text, e.g. "Cost Center 4410 / Grant ABC"
-    os_image: ""
+    vm_agency: ""                 # agency code (DOT, DOR, DHS)
+    vm_role: ""                   # role code (Web, Application, Database, File)
+    vm_environment: ""            # environment code (Production, Test, Development)
+    vm_location: ""               # location code (DC1)
+    vm_billing: ""                # example is free text, e.g. "Cost Center 4410 / Grant ABC"
+    os_image: ""                  # name of the OS image to use (from vars/standards.yml)
+    vm_namespace_target: ""       # namespace to create the VM in (defaults to agency)
     vm_size: u1.medium            # VirtualMachineClusterInstancetype
     root_disk_gib: ""             # blank = OS default from standards
     ssh_authorized_key: ""        # Linux only
     ip_wait_timeout: 900
+    # "pod" (or blank) in standards = cluster pod network; anything else is a bridged VLAN.
+    _nic_name: "{{ 'default' if std_env.network in ['', 'pod'] else 'bridge-net' }}"
     # First real IPv4 address on the VM's NIC, from the instance status (_vmi, registered below).
-    # Pod-network IPs appear at once; bridged-NIC IPs come from the guest agent.
+    # Pod-network IPs appear at once; bridged-NIC IPs come from the guest agent in this example.
+    # Could come from another source such as IPAM or static/dynamic DHCP.
     _vm_ip: >-
       {{ (_vmi.resources | first | default({})).status.interfaces | default([])
          | selectattr('name', 'equalto', _nic_name)
@@ -37,16 +41,15 @@
 
     - name: Build tags
       ansible.builtin.set_fact:
-        # Label values allow only [A-Za-z0-9-_.], max 63 chars; the raw billing text goes in an annotation.
+        # Label values allow only letters, digits, '-', '_' and '.' (max 63 chars, alphanumeric at both ends),
+        # so billing becomes its words joined by '-'. The raw text goes in an annotation.
         vm_labels: >-
           {{ {
                ocpv_label_prefix ~ '/agency': std_agency.code,
                ocpv_label_prefix ~ '/role': std_role.code,
                ocpv_label_prefix ~ '/environment': std_env.code,
                ocpv_label_prefix ~ '/location': std_location.code,
-               ocpv_label_prefix ~ '/billing': (vm_billing | trim | regex_replace('[^A-Za-z0-9_.-]+', '-')
-                                                | regex_replace('^[^A-Za-z0-9]+|[^A-Za-z0-9]+$', ''))[:63]
-                                                | regex_replace('[^A-Za-z0-9]+$', ''),
+               ocpv_label_prefix ~ '/billing': (vm_billing | regex_findall('[A-Za-z0-9]+') | join('-'))[:63] | regex_replace('-$', ''),
                ocpv_label_prefix ~ '/os': std_os.family
              } }}
         vm_annotations: >-
@@ -54,31 +57,8 @@
                'description': 'Provisioned by AAP: ' ~ vm_agency ~ ' / ' ~ vm_role ~ ' / ' ~ vm_environment ~ ' / ' ~ vm_location } }}
         _disk_gib: "{{ root_disk_gib | default('', true) | string | trim | default(std_os.root_disk_gib, true) }}"
 
-    - name: Select network
-      ansible.builtin.set_fact:
-        _nic_name: "{{ 'default' if std_env.network in ['', 'pod'] else 'bridge-net' }}"
-        _nic: >-
-          {{ {'name': 'default', 'masquerade': {}, 'model': 'virtio'} if std_env.network in ['', 'pod']
-             else {'name': 'bridge-net', 'bridge': {}, 'model': 'virtio'} }}
-        _net: >-
-          {{ {'name': 'default', 'pod': {}} if std_env.network in ['', 'pod']
-             else {'name': 'bridge-net', 'multus': {'networkName': std_env.network}} }}
-
-    - name: Linux cloud-init
-      when: std_os.family == 'linux'
-      ansible.builtin.set_fact:
-        _extra_volumes:
-          - name: cloudinitdisk
-            cloudInitNoCloud:
-              userData: |-
-                #cloud-config
-                hostname: {{ new_vm_name }}
-                user: cloud-user
-                ssh_authorized_keys:
-                  - {{ ssh_authorized_key | trim }}
-
     # Each agency gets its own namespace; create it on the agency's first build.
-    - name: Ensure agency namespace {{ vm_namespace_target }} exists
+    - name: Ensure agency namespace exists - {{ vm_namespace_target }}
       kubernetes.core.k8s:
         state: present
         definition:
@@ -88,49 +68,11 @@
             name: "{{ vm_namespace_target }}"
             labels: "{{ {ocpv_label_prefix ~ '/agency': std_agency.code} }}"
 
+    # The manifest is in templates/vm_provision.yml.j2.
     - name: Create VirtualMachine {{ vm_namespace_target ~ '/' ~ new_vm_name }}
       kubernetes.core.k8s:
         state: present
-        definition:
-          apiVersion: kubevirt.io/v1
-          kind: VirtualMachine
-          metadata:
-            name: "{{ new_vm_name }}"
-            namespace: "{{ vm_namespace_target }}"
-            labels: "{{ vm_labels }}"
-            annotations: "{{ vm_annotations }}"
-          spec:
-            runStrategy: Always
-            instancetype:
-              kind: VirtualMachineClusterInstancetype
-              name: "{{ vm_size }}"
-            preference:
-              kind: VirtualMachineClusterPreference
-              name: "{{ std_os.preference }}"
-            dataVolumeTemplates:
-              - metadata:
-                  name: "{{ new_vm_name }}-root"
-                  labels: "{{ vm_labels }}"
-                spec:
-                  sourceRef:
-                    kind: DataSource
-                    name: "{{ std_os.datasource }}"
-                    namespace: "{{ ocpv_os_images_namespace }}"
-                  storage:
-                    resources:
-                      requests:
-                        storage: "{{ _disk_gib }}Gi"
-            template:
-              metadata:
-                # Propagates to the virt-launcher pod so cost management can report by tag.
-                labels: "{{ vm_labels | combine({'kubevirt.io/domain': new_vm_name}) }}"
-              spec: >-
-                {{ {
-                     'domain': {'devices': {'interfaces': [_nic]}},
-                     'networks': [_net],
-                     'volumes': [{'name': 'rootdisk', 'dataVolume': {'name': new_vm_name ~ '-root'}}]
-                                + (_extra_volumes | default([]))
-                   } | combine({'nodeSelector': std_location.node_selector} if std_location.node_selector | length > 0 else {}) }}
+        template: vm_provision.yml.j2
         wait: true                # until the VM is Ready (disk imported, VM booted)
         wait_condition:
           type: Ready

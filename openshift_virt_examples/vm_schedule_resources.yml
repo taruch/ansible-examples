@@ -19,15 +19,12 @@
     - name: Validate inputs
       ansible.builtin.assert:
         that:
-          - vm_name | default('') | trim | length > 0
-          - vm_namespace | default('') | trim | length > 0
           - schedule_datetime | trim is match('^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$')
           - (vm_cpu_count | default('', true) | string | trim | length > 0)
             or (vm_memory_gib | default('', true) | string | trim | length > 0)
             or (vm_instancetype | default('', true) | trim | length > 0)
         fail_msg: >-
-          Need vm_name, vm_namespace, schedule_datetime as "YYYY-MM-DD HH:MM",
-          and at least one of vm_cpu_count / vm_memory_gib / vm_instancetype.
+          Need schedule_datetime as "YYYY-MM-DD HH:MM" and at least one of vm_cpu_count / vm_memory_gib / vm_instancetype.
         quiet: true
 
     - name: Build schedule

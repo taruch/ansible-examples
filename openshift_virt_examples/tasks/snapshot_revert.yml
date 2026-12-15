@@ -1,0 +1,56 @@
+---
+# Called by vm_snapshot.yml. A blank snapshot_name reverts to the newest snapshot.
+- name: Select snapshot to revert to
+  ansible.builtin.set_fact:
+    _target_snap: "{{ snapshot_name | trim | default(_vm_snaps | map(attribute='metadata.name') | first | default(''), true) }}"
+
+- name: Validate snapshot belongs to the VM and is ready
+  ansible.builtin.assert:
+    that: >-
+      (_vm_snaps | selectattr('metadata.name', 'equalto', _target_snap)
+       | map(attribute='status.readyToUse', default=false) | first | default(false)) | bool
+    fail_msg: "No ready snapshot named '{{ _target_snap }}' exists for {{ vm_name }}."
+    quiet: true
+
+# Restore requires the VM to be stopped.
+- name: Stop VM before restore
+  redhat.openshift_virtualization.kubevirt_vm:
+    name: "{{ vm_name }}"
+    namespace: "{{ vm_namespace }}"
+    state: stopped
+    wait: true
+    wait_timeout: 600
+
+- name: Create VirtualMachineRestore
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: "{{ snapshot_api_version }}"
+      kind: VirtualMachineRestore
+      metadata:
+        name: "{{ _target_snap }}-restore-{{ now(utc=true).strftime('%Y%m%d%H%M%S') }}"
+        namespace: "{{ vm_namespace }}"
+      spec:
+        target:
+          apiGroup: kubevirt.io
+          kind: VirtualMachine
+          name: "{{ vm_name }}"
+        virtualMachineSnapshotName: "{{ _target_snap }}"
+    wait: true
+    wait_condition:
+      type: Ready
+      status: "True"
+    wait_timeout: "{{ snapshot_timeout }}"
+
+- name: Start VM again
+  when: vm_is_running | bool
+  redhat.openshift_virtualization.kubevirt_vm:
+    name: "{{ vm_name }}"
+    namespace: "{{ vm_namespace }}"
+    state: started
+    wait: true
+    wait_timeout: 600
+
+- name: Report restore
+  ansible.builtin.debug:
+    msg: "Reverted {{ vm_namespace }}/{{ vm_name }} to snapshot {{ _target_snap }}."

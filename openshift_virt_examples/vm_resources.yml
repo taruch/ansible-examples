@@ -65,7 +65,7 @@
         - name: Build CPU patch
           when: _cpu | length > 0
           block:
-            - name: Compute sockets for {{ _cpu }} vCPUs
+            - name: Compute vCPUs per socket
               ansible.builtin.set_fact:
                 _per_socket: "{{ (_cpu_spec.cores | default(1) | int) * (_cpu_spec.threads | default(1) | int) }}"
 

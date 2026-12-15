@@ -31,13 +31,8 @@
 - name: Report outcome
   ansible.builtin.debug:
     msg: >-
-      {% if not vm_is_running | bool -%}
-      VM is stopped; changes take effect at next start.
-      {%- elif not vm_restart_required | bool -%}
-      Changes applied live (no restart needed).
-      {%- elif restart_if_required | default(false) | bool -%}
-      VM restarted to apply changes.
-      {%- else -%}
-      Changes saved, but KubeVirt reports RestartRequired. Re-run with restart_if_required=yes
-      or restart the VM from the Power template during a maintenance window.
-      {%- endif %}
+      {{ 'VM is stopped; changes take effect at next start.' if not vm_is_running | bool
+         else 'Changes applied live (no restart needed).' if not vm_restart_required | bool
+         else 'VM restarted to apply changes.' if restart_if_required | default(false) | bool
+         else 'Changes saved, but KubeVirt reports RestartRequired. Re-run with restart_if_required=yes '
+              ~ 'or restart the VM from the Power template during a maintenance window.' }}

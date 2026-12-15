@@ -1,0 +1,16 @@
+---
+# Called by vm_snapshot.yml. Only deletes snapshots taken of this VM.
+- name: Validate snapshot belongs to the VM
+  ansible.builtin.assert:
+    that: snapshot_name | trim in (_vm_snaps | map(attribute='metadata.name') | list)
+    fail_msg: "No snapshot named '{{ snapshot_name | trim }}' exists for {{ vm_name }}."
+    quiet: true
+
+- name: Delete VirtualMachineSnapshot
+  kubernetes.core.k8s:
+    state: absent
+    api_version: "{{ snapshot_api_version }}"
+    kind: VirtualMachineSnapshot
+    name: "{{ snapshot_name | trim }}"
+    namespace: "{{ vm_namespace }}"
+    wait: true

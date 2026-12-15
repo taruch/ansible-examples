@@ -5,9 +5,15 @@
   gather_facts: false
   vars:
     clone_name: ""                # name of the new VM (same namespace as source)
-    start_clone: "no"
+    vm_name: ""                   # name of the source VM
+    vm_namespace: "default"       # namespace of the source VM
     clone_api_version: clone.kubevirt.io/v1beta1  # v1alpha1 on older clusters
     clone_timeout: 1800
+    start_clone: "no"             # whether to start the clone after creation
+    # Starting the clone right away, on the same network as a running source, can
+    # cause hostname and DNS collisions, duplicate registrations and AD breakage.
+    # Leaving it stopped lets someone fix it first: rename it, re-register it, run
+    # sysprep, or move it to an isolated network. Or it can simply sit as a cold copy.
 
   tasks:
     - name: Validate inputs

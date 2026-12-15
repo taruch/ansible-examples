@@ -14,12 +14,10 @@
     dv_wait_timeout: 600
 
   tasks:
-    - name: Validate inputs
+    - name: Require existing_pvc_name for existing disks
       ansible.builtin.assert:
-        that:
-          - disk_source in ['new', 'existing']
-          - disk_source == 'new' or existing_pvc_name | trim | length > 0
-        fail_msg: "disk_source must be new|existing; existing disks require existing_pvc_name."
+        that: disk_source == 'new' or existing_pvc_name | trim | length > 0
+        fail_msg: "disk_source=existing needs existing_pvc_name."
         quiet: true
 
     - name: Get VM
@@ -40,7 +38,7 @@
         fail_msg: "{{ vm_name }} already has a volume named {{ _disk }}."
         quiet: true
 
-    - name: Create blank DataVolume {{ _disk }}
+    - name: Create blank DataVolume - {{ _disk }}
       when: disk_source == 'new'
       kubernetes.core.k8s:
         state: present
@@ -60,7 +58,7 @@
               {{ {'resources': {'requests': {'storage': (disk_size_gib | int) ~ 'Gi'}}}
                  | combine({'storageClassName': storage_class | trim} if storage_class | trim | length > 0 else {}) }}
 
-    - name: Verify existing PVC {{ _disk }} exists
+    - name: Verify existing PVC exists - {{ _disk }}
       when: disk_source == 'existing'
       kubernetes.core.k8s_info:
         api_version: v1

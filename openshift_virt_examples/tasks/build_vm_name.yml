@@ -28,22 +28,21 @@
     namespace: "{{ vm_namespace_target }}"
   register: _existing_vms
 
-- name: Build name from pattern and next free sequence number
+# Names are lowercase letters, digits and '-', so the pattern can be used as a regex as-is.
+- name: Build name with the next sequence number
+  vars:
+    _pattern: >-
+      {{ ocpv_name_pattern
+         | replace('{AGENCY}', std_agency.code) | replace('{ROLE}', std_role.code)
+         | replace('{ENV}', std_env.code) | replace('{LOCATION}', std_location.code) | lower }}
+    _regex: >-
+      {{ '^' ~ _pattern | replace('{seq}', '(\d+)') ~ '$' }}
+    # Sequence numbers already used by names that match the pattern (lower turned {SEQ} into {seq})
+    _used: >-
+      {{ _existing_vms.resources | map(attribute='metadata.name')
+         | select('match', _regex) | map('regex_replace', _regex, '\1') | map('int') | list }}
   ansible.builtin.set_fact:
-    new_vm_name: >-
-      {%- set tpl = ocpv_name_pattern
-            | replace('{AGENCY}', std_agency.code)
-            | replace('{ROLE}', std_role.code)
-            | replace('{ENV}', std_env.code)
-            | replace('{LOCATION}', std_location.code) | lower -%}
-      {#- lower above also turned {SEQ} into {seq} -#}
-      {%- set taken = _existing_vms.resources | map(attribute='metadata.name') | list -%}
-      {%- set ns = namespace(found='') -%}
-      {%- for i in range(1, 10 ** (ocpv_name_seq_digits | int)) -%}
-        {%- set candidate = tpl | replace('{seq}', ('%0' ~ ocpv_name_seq_digits ~ 'd') | format(i)) -%}
-        {%- if not ns.found and candidate not in taken -%}{%- set ns.found = candidate -%}{%- endif -%}
-      {%- endfor -%}
-      {{ ns.found }}
+    new_vm_name: "{{ _pattern | replace('{seq}', ('%0' ~ ocpv_name_seq_digits ~ 'd') | format((_used + [0]) | max + 1)) }}"
 
 - name: Validate generated name
   ansible.builtin.assert:
@@ -53,6 +52,5 @@
       - std_os.family != 'windows' or new_vm_name | length <= ocpv_name_max_length_windows | int
     fail_msg: >-
       Generated name '{{ new_vm_name }}' is invalid: must be a lowercase DNS label
-      {{- ', max ' ~ ocpv_name_max_length_windows ~ ' chars for Windows' if std_os.family == 'windows' else '' }}
-      (or no free sequence number remains).
+      {{- ', max ' ~ ocpv_name_max_length_windows ~ ' chars for Windows' if std_os.family == 'windows' else '' }}.
     quiet: true

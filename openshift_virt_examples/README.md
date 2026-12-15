@@ -14,13 +14,16 @@ billing, OS, size). It runs these nodes:
 
 1. **Create VM** (`vm_provision.yml`):
    - **Naming (4).** Builds the name from the survey answers using `ocpv_name_pattern` in
-     `vars/standards.yml` (e.g. `{AGENCY}{ROLE}{ENV}{SEQ}` → `dotwebp003`). `{SEQ}` is the first
-     number not already used in the agency's namespace. Windows names are checked against the
+     `vars/standards.yml` (e.g. `{AGENCY}{ROLE}{ENV}{SEQ}` → `dotwebp003`). `{SEQ}` is one more than
+     the highest number already used for that prefix in the agency's namespace, so numbers
+     freed by deleting a VM aren't reused. Windows names are checked against the
      15-character NetBIOS limit.
    - **Tagging (5).** Applies agency, role, environment, location and billing as OpenShift labels
      on the VM, its pod template (so cost management can report by tag), and its root disk. The
      original billing text is kept in an annotation, because label values can't contain spaces.
    - **Tenancy.** Each agency maps to its own namespace.
+   - **Manifest.** The VirtualMachine definition is `templates/vm_provision.yml.j2`, a plain
+     manifest with the standards values filled in.
 2. **Post-Deploy Windows (6)** (`post_deploy_windows.yml`): renames the computer to the standard
    name and joins the agency's AD domain. The join account comes from one *AD Domain Join Accounts*
    credential that holds a YAML map of all domains, so 17 domains need one AAP credential.

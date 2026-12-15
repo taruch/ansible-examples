@@ -1,0 +1,72 @@
+{# VirtualMachine manifest for vm_provision.yml. Values come from vars/standards.yml and the survey. #}
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: "{{ new_vm_name }}"
+  namespace: "{{ vm_namespace_target }}"
+  labels: {{ vm_labels | to_json }}
+  annotations: {{ vm_annotations | to_json }}
+spec:
+  runStrategy: Always
+  instancetype:
+    kind: VirtualMachineClusterInstancetype
+    name: "{{ vm_size }}"
+  preference:
+    kind: VirtualMachineClusterPreference
+    name: "{{ std_os.preference }}"
+  dataVolumeTemplates:
+    - metadata:
+        name: "{{ new_vm_name }}-root"
+        labels: {{ vm_labels | to_json }}
+      spec:
+        sourceRef:
+          kind: DataSource
+          name: "{{ std_os.datasource }}"
+          namespace: "{{ ocpv_os_images_namespace }}"
+        storage:
+          resources:
+            requests:
+              storage: "{{ _disk_gib }}Gi"
+  template:
+    metadata:
+      # Propagates to the virt-launcher pod so cost management can report by tag.
+      labels: {{ vm_labels | combine({'kubevirt.io/domain': new_vm_name}) | to_json }}
+    spec:
+{% if std_location.node_selector %}
+      nodeSelector: {{ std_location.node_selector | to_json }}
+{% endif %}
+      domain:
+        devices:
+          interfaces:
+{% if _nic_name == 'default' %}
+            - name: default
+              masquerade: {}
+              model: virtio
+{% else %}
+            - name: bridge-net
+              bridge: {}
+              model: virtio
+{% endif %}
+      networks:
+{% if _nic_name == 'default' %}
+        - name: default
+          pod: {}
+{% else %}
+        - name: bridge-net
+          multus:
+            networkName: "{{ std_env.network }}"
+{% endif %}
+      volumes:
+        - name: rootdisk
+          dataVolume:
+            name: "{{ new_vm_name }}-root"
+{% if std_os.family == 'linux' %}
+        - name: cloudinitdisk
+          cloudInitNoCloud:
+            userData: |
+              #cloud-config
+              hostname: {{ new_vm_name }}
+              user: cloud-user
+              ssh_authorized_keys:
+                - {{ ssh_authorized_key | trim }}
+{% endif %}

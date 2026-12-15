@@ -10,14 +10,6 @@
     console_user: ""          # OpenShift username
 
   tasks:
-    - name: Validate inputs
-      ansible.builtin.assert:
-        that:
-          - console_action in ['grant', 'revoke']
-          - console_user | trim | length > 0
-        fail_msg: "console_action must be grant|revoke and console_user is required."
-        quiet: true
-
     - name: Get VM
       ansible.builtin.include_tasks: tasks/get_vm.yml
 

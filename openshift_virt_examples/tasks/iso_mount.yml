@@ -1,0 +1,73 @@
+---
+# Called by vm_iso.yml. Imports the ISO into a PVC first if iso_url is given and the PVC doesn't exist.
+- name: Validate inputs
+  ansible.builtin.assert:
+    that:
+      - iso_pvc_name | trim | length > 0
+      - >-
+        _cd not in (_disks | map(attribute='name') | list)
+        or (_disks | selectattr('name', 'equalto', _cd) | first).cdrom is defined
+    fail_msg: "Mount needs iso_pvc_name, and cdrom_name must not be an existing non-CD-ROM disk on {{ vm_name }}."
+    quiet: true
+
+- name: Look up ISO PVC
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: PersistentVolumeClaim
+    name: "{{ iso_pvc_name | trim }}"
+    namespace: "{{ vm_namespace }}"
+  register: _iso_pvc
+
+- name: Fail if the PVC is missing and no URL was given
+  when: _iso_pvc.resources | length == 0
+  ansible.builtin.assert:
+    that: iso_url | trim | length > 0
+    fail_msg: "PVC {{ iso_pvc_name }} doesn't exist; provide iso_url to import it."
+    quiet: true
+
+- name: Import ISO from URL into a DataVolume
+  when: _iso_pvc.resources | length == 0
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: cdi.kubevirt.io/v1beta1
+      kind: DataVolume
+      metadata:
+        name: "{{ iso_pvc_name | trim }}"
+        namespace: "{{ vm_namespace }}"
+      spec:
+        source:
+          http:
+            url: "{{ iso_url | trim }}"
+        storage: >-
+          {{ {'resources': {'requests': {'storage': (iso_pvc_size_gib | int) ~ 'Gi'}}}
+             | combine({'storageClassName': storage_class | trim} if storage_class | trim | length > 0 else {}) }}
+    wait: true              # until the import finishes
+    wait_condition:
+      type: Ready
+      status: "True"
+    wait_timeout: "{{ import_timeout }}"
+
+- name: Attach ISO as a CD-ROM
+  kubernetes.core.k8s:
+    state: patched
+    merge_type: merge
+    definition:
+      apiVersion: kubevirt.io/v1
+      kind: VirtualMachine
+      metadata:
+        name: "{{ vm_name }}"
+        namespace: "{{ vm_namespace }}"
+        resourceVersion: "{{ vm_obj.metadata.resourceVersion }}"
+      spec:
+        template:
+          spec:
+            domain:
+              devices:
+                # Keep an existing CD-ROM device (swap the disc) or add a new SATA one.
+                disks: >-
+                  {{ _disks if _cd in (_disks | map(attribute='name') | list)
+                     else _disks + [{'name': _cd, 'cdrom': {'bus': 'sata'}}] }}
+            volumes: >-
+              {{ _volumes | rejectattr('name', 'equalto', _cd) | list
+                 + [{'name': _cd, 'persistentVolumeClaim': {'claimName': iso_pvc_name | trim}}] }}

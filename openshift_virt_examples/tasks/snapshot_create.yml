@@ -1,0 +1,29 @@
+---
+# Called by vm_snapshot.yml. A blank snapshot_name gets <vm>-<UTC timestamp>.
+- name: Create VirtualMachineSnapshot
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: "{{ snapshot_api_version }}"
+      kind: VirtualMachineSnapshot
+      metadata:
+        name: "{{ snapshot_name | trim | default(vm_name ~ '-' ~ now(utc=true).strftime('%Y%m%d%H%M%S'), true) }}"
+        namespace: "{{ vm_namespace }}"
+      spec:
+        source:
+          apiGroup: kubevirt.io
+          kind: VirtualMachine
+          name: "{{ vm_name }}"
+    wait: true
+    wait_condition:
+      type: Ready
+      status: "True"
+    wait_timeout: "{{ snapshot_timeout }}"
+  register: _created
+
+- name: Report snapshot
+  ansible.builtin.debug:
+    msg: >-
+      Created snapshot {{ _created.result.metadata.name }}
+      ({{ 'online' if vm_is_running | bool else 'offline' }}).
+      {{ _created.result.status.indications | default([]) | join(', ') }}

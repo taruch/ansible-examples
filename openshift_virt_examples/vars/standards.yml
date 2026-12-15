@@ -4,7 +4,7 @@
 # Survey choices in setup.yml must match the keys below.
 
 # Name pattern tokens: {AGENCY} {ROLE} {ENV} {LOCATION} {SEQ}
-# {SEQ} becomes the next unused number, zero-padded to ocpv_name_seq_digits.
+# {SEQ} becomes the highest number in use for that prefix + 1, zero-padded to ocpv_name_seq_digits.
 ocpv_name_pattern: "{AGENCY}{ROLE}{ENV}{SEQ}"
 ocpv_name_seq_digits: 3
 ocpv_name_max_length_windows: 15  # NetBIOS limit
