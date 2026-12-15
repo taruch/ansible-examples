@@ -1,35 +1,84 @@
 # CA Trust Remediation
 
-Two playbooks for removing a distrusted CA from an environment, written for the 2026
-eMudhra (emSign) key compromise:
+Written for the 2026 eMudhra (emSign) key compromise: eMudhra's signing keys were exposed,
+so anyone could forge a certificate that appears to be signed by eMudhra.
 
-| Playbook | Runs against | What it does |
+## Background: two sides of every TLS connection
+
+1. **The server presents a certificate**, like an ID card: "I'm www.example.com, and eMudhra
+   vouches for me."
+2. **The client decides whether to believe it** by checking the signer against its **trust
+   store**, the list of CAs it trusts. Every RHEL host has one, and many Java apps carry
+   their own.
+
+That creates one job on each side, and one playbook for each:
+
+| Playbook | Side | Question it answers |
 |---|---|---|
-| `remove_ca_trust.yml` | RHEL hosts | Stops the host trusting the eMudhra CAs: system trust store and Java truststores |
-| `check_tls_endpoints.yml` | Any TLS endpoint (from AAP) | Reports which servers, APIs and network devices still serve an eMudhra-issued certificate |
+| `check_tls_endpoints.yml` | Server | Which devices, appliances and APIs still present an eMudhra certificate? |
+| `remove_ca_trust.yml` | Client | Will my RHEL hosts still believe a certificate signed by eMudhra? |
 
-They cover the two halves of the problem: **what your systems trust**, and **what your
-endpoints present**. Replacing the certificates themselves is covered by the other examples
-in this directory (`../certbot_ca_migration/`, `../f5/`, `../network/`, ...).
+## Order of work
 
-## remove_ca_trust.yml
+1. **Find** every certificate issued by eMudhra:
+   - RHEL hosts: `../discovery/`, which reads each host's service configs and flags
+     certificates issued by eMudhra (`-e cert_discovery_flag_issuer=emSign`).
+   - Network devices, appliances, APIs: `check_tls_endpoints.yml`.
+2. **Replace** them with certificates from the new CA: `../certbot_ca_migration/`, `../f5/`,
+   `../network/`, `../iis_windows/`, ...
+3. **Check again** with `check_tls_endpoints.yml` until nothing presents an eMudhra certificate.
+4. **Remove trust** with `remove_ca_trust.yml`.
 
-1. Copies the eMudhra CA certificates in `files/distrust/` into
-   `/etc/pki/ca-trust/source/blocklist/` and runs `update-ca-trust`. This distrusts them for
-   everything that uses the system store: OpenSSL, curl, Python, NSS and, on RHEL, the system
-   Java `cacerts`. A blocklist entry also survives `ca-certificates` package updates, which
-   deleting the certificate wouldn't.
-2. Removes them by alias from any Java truststores the system store doesn't manage (a JDK
-   bundled with an application, or an application's own truststore), after backing each one
-   up to `<path>.bak`.
-3. Confirms the host no longer trusts any CA named `emSign`.
+Remove trust last: if clients stop trusting eMudhra while servers still present eMudhra
+certificates, those connections break.
 
-`files/distrust/` contains the six eMudhra roots shipped in RHEL/Fedora `ca-certificates`.
-Add the compromised intermediate CAs there and to `distrust_certs` as well, so they're
-distrusted even if a server sends them.
+## check_tls_endpoints.yml (server side)
+
+Connects to each address in `tls_endpoints`, the same way a browser would, reads the
+certificate it presents, and reports who signed it. It changes nothing. The job fails if any
+endpoint presents an eMudhra certificate; unreachable endpoints are reported, not fatal.
+
+```
+core-sw01.example.com:443    - issuer emSign SSL CA - G1, expires 20270114193125Z
+lb-vip01.example.com:443     - issuer New Trusted CA, expires 20270301120000Z
+partner-api.example.com:443  - UNREACHABLE: Failed to get cert ... Connection refused
+Still using an emSign certificate: core-sw01.example.com
+```
+
+**Use it for what you can't log into:** network device admin interfaces, appliances, load
+balancer addresses, and APIs. Nothing is installed on the endpoints, and their addresses
+usually come from an existing list: the device inventory, the CMDB, or the certificate
+management tool.
+
+**For RHEL hosts, start with `../discovery/` instead.** A list of hosts doesn't tell you which
+ports present a certificate; discovery works that out from what's installed and configured
+on each host.
+
+It's also useful as the **final outside check** after replacing certificates: discovery shows
+what a config file says, while this shows what clients actually receive. That catches a
+service that wasn't reloaded, or a load balancer still presenting the old certificate.
+Scheduled in AAP, it keeps checking that nothing goes back to the old CA.
+
+## remove_ca_trust.yml (client side)
+
+Takes eMudhra off the list of CAs each RHEL host trusts:
+
+1. **System trust store:** copies the six eMudhra CA certificates in `files/distrust/` into
+   RHEL's "never trust these" folder, `/etc/pki/ca-trust/source/blocklist/`, and runs
+   `update-ca-trust`. Everything that uses the system store stops trusting eMudhra: curl,
+   Python, OpenSSL and, on RHEL, the system Java. The blocklist entry also survives
+   `ca-certificates` package updates.
+2. **Java truststores RHEL doesn't manage** (a Java runtime bundled with an application, or an
+   application's own truststore): removes the eMudhra entries you list, after backing up the
+   file to `<path>.bak`.
+3. **Checks** the host no longer trusts any CA named `emSign`.
+
+`files/distrust/` holds the six eMudhra roots shipped in RHEL/Fedora `ca-certificates`. Add the
+compromised intermediate CAs there and to `distrust_certs` too, so they're distrusted even if
+a server sends them.
 
 ```bash
-# See what would change first
+# See what would change first (in AAP: job type "Check")
 ansible-playbook -i inventory remove_ca_trust.yml -e target_hosts=rhel_servers --check --diff
 
 # Then apply
@@ -45,25 +94,9 @@ java_truststores:
     aliases: ["emsignrootcag1 [jdk]", "emsigneccrootcag3 [jdk]"]
 ```
 
-Find the aliases with `keytool -list -keystore <path> -storepass <password> | grep -i emsign`,
-and bundled truststores with `find / -name cacerts -type f`. (On RHEL the system
-`/etc/pki/java/cacerts` is a symlink into the system store and is already covered by step 1.)
-
-## check_tls_endpoints.yml
-
-Connects to each endpoint in `tls_endpoints` from AAP, reads the certificate it serves, and
-fails if the issuer is an eMudhra CA. Unreachable endpoints are reported, not fatal.
-
-```
-www.example.com:443 - issuer emSign SSL CA - G1, expires 20270114193125Z
-api.example.com:8443 - issuer New Trusted CA, expires 20270301120000Z
-core-sw01.example.com:443 - UNREACHABLE: Failed to get cert ... Connection refused
-Still using an emSign certificate: www.example.com
-```
-
-Nothing is installed on the endpoints, so it works for network device management
-interfaces and appliances as well as servers. Schedule it in AAP after remediation and it
-keeps checking that nothing goes back to the old CA.
+Find them with `find / -name cacerts -type f`, and their eMudhra entries with
+`keytool -list -keystore <path> -storepass <password> | grep -i emsign`. (On RHEL the system
+`/etc/pki/java/cacerts` is a link into the system store and is already covered by step 1.)
 
 ## Requirements
 
@@ -71,5 +104,5 @@ keeps checking that nothing goes back to the old CA.
 `community.crypto`), and the Python `cryptography` library in the execution environment.
 
 Tested on Fedora 41 with the stock `ca-certificates` (which still contained all six emSign
-roots), a copied JDK truststore, and nginx endpoints with certificates from a fake "emSign"
+roots), a copied Java truststore, and nginx endpoints with certificates from a fake "emSign"
 CA and a fake new CA.

@@ -9,6 +9,10 @@ cert_discovery_report_format: json  # json, yaml
 # Expiration warning threshold (days)
 cert_discovery_expiry_warning_days: 60
 
+# List certificates whose issuer contains this text, e.g. "emSign" to find certificates
+# issued by eMudhra. Case-sensitive. Blank = don't flag anything.
+cert_discovery_flag_issuer: ""
+
 # Package-to-configuration mapping
 cert_discovery_package_configs:
   httpd:

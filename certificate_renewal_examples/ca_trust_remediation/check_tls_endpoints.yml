@@ -1,11 +1,11 @@
 ---
-# Check which TLS endpoints still serve a certificate issued by eMudhra (emSign).
-# Works for anything that speaks TLS: web servers, APIs, load balancers, and the HTTPS
-# management interfaces of network devices. It runs from AAP itself; nothing is installed
-# on the endpoints.
+# Check which endpoints still present a certificate issued by eMudhra (emSign).
+# Meant for what you can't log into: network device admin interfaces, appliances, load
+# balancer addresses and APIs. It connects from AAP like a browser would; nothing is
+# installed on the endpoints. For RHEL hosts, use ../discovery/ to find certificates instead.
 #
-# Schedule it in AAP to keep checking after remediation; the job fails while any endpoint
-# still uses the old CA.
+# Also useful as the final outside check after replacing certificates. Scheduled in AAP, the
+# job fails while any endpoint still presents an eMudhra certificate.
 - name: CA trust | Check TLS endpoints for eMudhra certificates
   hosts: localhost
   connection: local
@@ -14,9 +14,9 @@
     old_ca_name: emSign               # matched against the issuer of each certificate
 
     tls_endpoints:
-      - {host: www.example.com, port: 443}
-      - {host: api.example.com, port: 8443}
-      - {host: core-sw01.example.com, port: 443}    # network device management interface
+      - {host: core-sw01.example.com, port: 443}      # switch admin interface
+      - {host: lb-vip01.example.com, port: 443}       # load balancer address
+      - {host: partner-api.example.com, port: 443}    # API your applications call
 
   tasks:
     - name: Get the certificate each endpoint serves

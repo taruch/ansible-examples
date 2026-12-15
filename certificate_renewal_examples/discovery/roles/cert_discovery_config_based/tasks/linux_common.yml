@@ -24,7 +24,7 @@
         patterns: "{{ item.value.config_files | map('basename') | list }}"
         file_type: file
         use_regex: false
-      loop: "{{ _detected_packages | map('extract', _cert_discovery_merged_configs) | dict2items }}"
+      loop: "{{ _cert_discovery_merged_configs | dict2items | selectattr('key', 'in', _detected_packages) | list }}"
       register: _config_files_found
       ignore_errors: true
 
@@ -40,28 +40,28 @@
     - name: Extract certificate paths from configurations
       ansible.builtin.set_fact:
         _extracted_cert_info: >-
-          {% set info_list = [] %}
-          {% for result in _config_contents.results %}
-            {% set package_name = result.item.0.item.key %}
-            {% set config_file = result.item.1.path %}
-            {% set config_content = result.content | b64decode %}
-            {% set directives = result.item.0.item.value.cert_directives %}
-            {% set cert_paths = [] %}
-            {% for directive in directives %}
-              {% set matches = config_content | regex_findall(directive.regex, multiline=True) %}
-              {% for match in matches %}
-                {% set _ = cert_paths.append({'path': match.strip(), 'type': directive.type}) %}
-              {% endfor %}
-            {% endfor %}
-            {% if cert_paths | length > 0 %}
-              {% set _ = info_list.append({
+          {%- set info_list = [] -%}
+          {%- for result in _config_contents.results -%}
+            {%- set package_name = result.item.0.item.key -%}
+            {%- set config_file = result.item.1.path -%}
+            {%- set config_content = result.content | b64decode -%}
+            {%- set directives = result.item.0.item.value.cert_directives -%}
+            {%- set cert_paths = [] -%}
+            {%- for directive in directives -%}
+              {%- set matches = config_content | regex_findall(directive.regex, multiline=True) -%}
+              {%- for match in matches -%}
+                {%- set _ = cert_paths.append({'path': match.strip(), 'type': directive.type}) -%}
+              {%- endfor -%}
+            {%- endfor -%}
+            {%- if cert_paths | length > 0 -%}
+              {%- set _ = info_list.append({
                 'package': package_name,
                 'package_name': result.item.0.item.value.name,
                 'config_file': config_file,
                 'cert_paths': cert_paths
-              }) %}
-            {% endif %}
-          {% endfor %}
+              }) -%}
+            {%- endif -%}
+          {%- endfor -%}
           {{ info_list }}
       when: _config_contents.results is defined
 
@@ -126,27 +126,27 @@
     - name: Parse certificate output into structured data
       ansible.builtin.set_fact:
         _parsed_certificates: >-
-          {% set certs = [] %}
-          {% for result in _cert_details.results | default([]) %}
-            {% set lines = result.stdout_lines %}
-            {% set cert = {'path': ''} %}
-            {% for line in lines %}
-              {% if line.startswith('TYPE=') %}
-                {% set _ = cert.update({'type': line.split('=', 1)[1]}) %}
-              {% elif line.startswith('PATH=') %}
-                {% set _ = cert.update({'path': line.split('=', 1)[1]}) %}
-              {% elif line.startswith('SUBJECT=') %}
-                {% set _ = cert.update({'subject': line.split('=', 1)[1]}) %}
-              {% elif line.startswith('ISSUER=') %}
-                {% set _ = cert.update({'issuer': line.split('=', 1)[1]}) %}
-              {% elif line.startswith('EXPIRY=') %}
-                {% set _ = cert.update({'expiration': line.split('=', 1)[1]}) %}
-              {% elif line.startswith('SERIAL=') %}
-                {% set _ = cert.update({'serial_number': line.split('=', 1)[1]}) %}
-              {% endif %}
-            {% endfor %}
-            {% set _ = certs.append(cert) %}
-          {% endfor %}
+          {%- set certs = [] -%}
+          {%- for result in _cert_details.results | default([]) -%}
+            {%- set lines = result.stdout_lines -%}
+            {%- set cert = {'path': ''} -%}
+            {%- for line in lines -%}
+              {%- if line.startswith('TYPE=') -%}
+                {%- set _ = cert.update({'type': line.split('=', 1)[1]}) -%}
+              {%- elif line.startswith('PATH=') -%}
+                {%- set _ = cert.update({'path': line.split('=', 1)[1]}) -%}
+              {%- elif line.startswith('SUBJECT=') -%}
+                {%- set _ = cert.update({'subject': line.split('=', 1)[1]}) -%}
+              {%- elif line.startswith('ISSUER=') -%}
+                {%- set _ = cert.update({'issuer': line.split('=', 1)[1]}) -%}
+              {%- elif line.startswith('EXPIRY=') -%}
+                {%- set _ = cert.update({'expiration': line.split('=', 1)[1]}) -%}
+              {%- elif line.startswith('SERIAL=') -%}
+                {%- set _ = cert.update({'serial_number': line.split('=', 1)[1]}) -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- set _ = certs.append(cert) -%}
+          {%- endfor -%}
           {{ certs }}
       when: _cert_details.results is defined
 

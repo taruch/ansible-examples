@@ -17,3 +17,7 @@ cert_discovery_certificate_stores:
 
 # Generate text summary in addition to JSON
 cert_discovery_generate_text_summary: true
+
+# List certificates whose issuer contains this text, e.g. "emSign" to find certificates
+# issued by eMudhra. Case-sensitive. Blank = don't flag anything.
+cert_discovery_flag_issuer: ""

@@ -75,6 +75,20 @@ ansible-playbook -i ../inventory.yml discover_certificates.yml --limit windows_s
 ansible-playbook -i ../inventory.yml discover_certificates.yml --limit webserver01
 ```
 
+### Flag Certificates From a Specific CA
+
+List the certificates whose issuer contains some text, for example `emSign` to find
+everything issued by eMudhra:
+
+```bash
+ansible-playbook -i ../inventory.yml discover_certificates.yml -e cert_discovery_flag_issuer=emSign
+```
+
+Each host's output then ends with the matching certificate files (Linux) or certificate
+store entries (Windows), and the per-host JSON report gets a `flagged_certificates` list.
+On Windows this includes the Root and intermediate CA stores, so it also shows where the CA
+is still trusted. The match is case-sensitive.
+
 ### Override Discovery Strategy
 
 ```bash

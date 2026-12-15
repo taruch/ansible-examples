@@ -129,6 +129,24 @@
         total_orphaned: "{{ _orphaned_certs | length }}"
         total_expiring: "{{ _expiring_certs | length }}"
 
+- name: Flag certificates issued by {{ cert_discovery_flag_issuer }}
+  when: cert_discovery_flag_issuer | length > 0
+  ansible.builtin.set_fact:
+    cert_inventory: "{{ cert_inventory | combine({'flagged_certificates': _flagged}) }}"
+  vars:
+    # Includes the Root and intermediate CA stores, so this also shows where the CA is trusted.
+    _flagged: >-
+      {{ cert_inventory.certificate_stores | selectattr('Issuer', 'defined')
+         | selectattr('Issuer', 'search', cert_discovery_flag_issuer) | list }}
+
+- name: Show certificates issued by {{ cert_discovery_flag_issuer }}
+  when: cert_discovery_flag_issuer | length > 0
+  ansible.builtin.debug:
+    msg: "{{ item.Store }}: {{ item.Subject }}"
+  loop: "{{ cert_inventory.flagged_certificates }}"
+  loop_control:
+    label: "{{ item.Thumbprint }}"
+
 - name: Save JSON report
   ansible.windows.win_copy:
     content: "{{ cert_inventory | to_nice_json }}"

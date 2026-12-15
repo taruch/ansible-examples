@@ -33,6 +33,15 @@
           scan_method: "config_based"
           error: "OS family {{ ansible_os_family }} not supported"
 
+- name: Flag certificates issued by {{ cert_discovery_flag_issuer }}
+  when: cert_discovery_flag_issuer | length > 0
+  ansible.builtin.set_fact:
+    cert_inventory: "{{ cert_inventory | combine({'flagged_certificates': _flagged}) }}"
+  vars:
+    _flagged: >-
+      {{ cert_inventory.certificates | default([]) | selectattr('issuer', 'defined')
+         | selectattr('issuer', 'search', cert_discovery_flag_issuer) | list }}
+
 - name: Save individual host report
   delegate_to: localhost
   ansible.builtin.copy:
@@ -50,3 +59,8 @@
       - "Certificates Found: {{ cert_inventory.total_certificates | default(0) }}"
       - "Discovery Method: {{ cert_inventory.scan_method }}"
       - "Report: {{ cert_discovery_report_dir }}/{{ inventory_hostname }}_config_based_{{ cert_discovery_report_timestamp }}.json"
+
+- name: Show certificates issued by {{ cert_discovery_flag_issuer }}
+  when: cert_discovery_flag_issuer | length > 0
+  ansible.builtin.debug:
+    msg: "{{ cert_inventory.flagged_certificates | map(attribute='path') | list | default(['none found'], true) }}"
