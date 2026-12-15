@@ -1,0 +1,149 @@
+---
+# Move Certbot certificates issued by eMudhra (emSign) to a new ACME CA, now, instead of
+# waiting for each one's next renewal.
+#
+# Run with --check first to see which certificates would move (in AAP: job type "Check").
+#
+# "certbot renew --server <new CA> --force-renewal" reuses each certificate's existing
+# validation method and deploy hook (so the service reloads as on any renewal), and saves the
+# new CA in Certbot's config so future automatic renewals go there too.
+- name: Certbot | Move certificates to a new ACME CA
+  hosts: "{{ target_hosts | default('') }}"
+  become: true
+  gather_facts: false
+  serial: "{{ batch_size | default('25%') }}"
+  max_fail_percentage: 0            # stop the rollout if any host in a batch fails
+  vars:
+    new_acme_server: ""             # ACME directory URL of the new CA
+    old_ca_name: emSign             # certificates whose issuer matches this are moved
+    acme_email: ""                  # contact for the new ACME account (optional)
+    eab_kid: ""                     # external account binding, if the new CA requires it
+    eab_hmac_key: ""
+    acme_ca_bundle: ""              # only for a private ACME server: CA file to trust its TLS certificate
+    verify_live: true               # check the local service serves the new certificate
+    verify_host: 127.0.0.1
+    verify_port: 443
+    # Certbot keeps one account directory per ACME server: accounts/<host[:port]>/<path>/<id>
+    _account_dir: "/etc/letsencrypt/accounts/{{ new_acme_server | regex_replace('^https://', '') }}"
+    _acme_env: "{{ {'REQUESTS_CA_BUNDLE': acme_ca_bundle} if acme_ca_bundle else {} }}"
+
+  tasks:
+    - name: Require the new ACME server URL
+      ansible.builtin.assert:
+        that: new_acme_server is match('^https://')
+        fail_msg: "Set new_acme_server to the new CA's ACME directory URL (https://...)."
+
+    - name: Find Certbot certificates
+      ansible.builtin.find:
+        paths: /etc/letsencrypt/renewal
+        patterns: "*.conf"
+      register: _renewal_confs
+
+    - name: Read the current certificates
+      community.crypto.x509_certificate_info:
+        path: "/etc/letsencrypt/live/{{ item }}/cert.pem"
+      loop: "{{ _renewal_confs.files | map(attribute='path') | map('basename') | map('regex_replace', '\\.conf$', '') }}"
+      register: _current
+
+    - name: Show the current certificates
+      ansible.builtin.debug:
+        msg: "{{ item.item }}: issued by {{ item.issuer.commonName }}, expires {{ item.not_after }}"
+      loop: "{{ _current.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Pick the certificates issued by {{ old_ca_name }}
+      ansible.builtin.set_fact:
+        _to_move: "{{ _current.results | selectattr('issuer.commonName', 'search', old_ca_name) | map(attribute='item') | list }}"
+
+    - name: Show what will move
+      ansible.builtin.debug:
+        msg: "Moving to {{ new_acme_server }}: {{ _to_move | join(', ') if _to_move else 'nothing' }}"
+
+    - name: Stop here in check mode, or if nothing needs moving
+      when: ansible_check_mode or _to_move | length == 0
+      ansible.builtin.meta: end_host
+
+    - name: Register an account with the new CA
+      ansible.builtin.command:
+        argv: >-
+          {{ ['certbot', 'register', '--non-interactive', '--agree-tos', '--server', new_acme_server]
+             + (['--email', acme_email] if acme_email else ['--register-unsafely-without-email'])
+             + (['--eab-kid', eab_kid, '--eab-hmac-key', eab_hmac_key] if eab_kid else []) }}
+        creates: "{{ _account_dir }}"
+      environment: "{{ _acme_env }}"
+      no_log: "{{ eab_kid | length > 0 }}"    # the HMAC key is on the command line
+
+    - name: Find the new account
+      ansible.builtin.find:
+        paths: "{{ _account_dir }}"
+        file_type: directory
+      register: _account
+
+    - name: Back up the Certbot renewal configs
+      ansible.builtin.copy:
+        src: /etc/letsencrypt/renewal/
+        dest: "/etc/letsencrypt/renewal-backup-{{ now().strftime('%Y%m%d-%H%M%S') }}/"
+        remote_src: true
+        mode: preserve
+
+    - name: Reissue from the new CA
+      ansible.builtin.command:
+        argv:
+          - certbot
+          - renew
+          - --cert-name
+          - "{{ item }}"
+          - --server
+          - "{{ new_acme_server }}"
+          - --account
+          - "{{ (_account.files | first).path | basename }}"
+          - --force-renewal
+          - --no-random-sleep-on-renew  # otherwise certbot waits up to 8 minutes when run without a terminal
+          - --non-interactive
+      environment: "{{ _acme_env }}"
+      loop: "{{ _to_move }}"
+      changed_when: true
+
+    - name: Read the new certificates
+      community.crypto.x509_certificate_info:
+        path: "/etc/letsencrypt/live/{{ item }}/cert.pem"
+      loop: "{{ _to_move }}"
+      register: _new
+
+    - name: Confirm the new certificates aren't from {{ old_ca_name }}
+      ansible.builtin.assert:
+        that: item.issuer.commonName is not search(old_ca_name)
+        fail_msg: "{{ item.item }} is still issued by {{ item.issuer.commonName }}."
+        success_msg: "{{ item.item }} is now issued by {{ item.issuer.commonName }}."
+      loop: "{{ _new.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # Retries give the deploy hook's reload a moment to finish.
+    - name: Get the certificate the service is serving
+      when: verify_live
+      community.crypto.get_certificate:
+        host: "{{ verify_host }}"
+        port: "{{ verify_port }}"
+        server_name: "{{ item.subject_alt_name | first | regex_replace('^DNS:', '') }}"
+      loop: "{{ _new.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      register: _served
+      until: _served.serial_number == item.serial_number
+      retries: 6
+      delay: 5
+      failed_when: false
+
+    - name: Confirm the service is serving the new certificate
+      when: verify_live
+      ansible.builtin.assert:
+        that: item.serial_number | default(0) == item.item.serial_number
+        fail_msg: >-
+          {{ item.item.item }}: the service on {{ verify_host }}:{{ verify_port }} is still serving the old
+          certificate. Check its Certbot deploy hook reloads the service, or set verify_live=false.
+        success_msg: "{{ item.item.item }}: the service is serving the new certificate."
+      loop: "{{ _served.results }}"
+      loop_control:
+        label: "{{ item.item.item }}"

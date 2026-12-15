@@ -1,0 +1,52 @@
+---
+# Check which TLS endpoints still serve a certificate issued by eMudhra (emSign).
+# Works for anything that speaks TLS: web servers, APIs, load balancers, and the HTTPS
+# management interfaces of network devices. It runs from AAP itself; nothing is installed
+# on the endpoints.
+#
+# Schedule it in AAP to keep checking after remediation; the job fails while any endpoint
+# still uses the old CA.
+- name: CA trust | Check TLS endpoints for eMudhra certificates
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    old_ca_name: emSign               # matched against the issuer of each certificate
+
+    tls_endpoints:
+      - {host: www.example.com, port: 443}
+      - {host: api.example.com, port: 8443}
+      - {host: core-sw01.example.com, port: 443}    # network device management interface
+
+  tasks:
+    - name: Get the certificate each endpoint serves
+      community.crypto.get_certificate:
+        host: "{{ item.host }}"
+        port: "{{ item.port }}"
+        timeout: 10
+      loop: "{{ tls_endpoints }}"
+      loop_control:
+        label: "{{ item.host }}:{{ item.port }}"
+      register: _certs
+      ignore_errors: true             # report unreachable endpoints instead of stopping
+
+    - name: Show each endpoint
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.item.host }}:{{ item.item.port }} -
+          {{ 'UNREACHABLE: ' ~ item.msg if item.failed
+             else 'issuer ' ~ item.issuer.CN | default('?') ~ ', expires ' ~ item.not_after }}
+      loop: "{{ _certs.results }}"
+      loop_control:
+        label: "{{ item.item.host }}:{{ item.item.port }}"
+
+    - name: Fail if any endpoint still uses an eMudhra certificate
+      vars:
+        _old_ca_endpoints: >-
+          {{ _certs.results | rejectattr('failed')
+             | selectattr('issuer.CN', 'search', old_ca_name)
+             | map(attribute='item.host') | list }}
+      ansible.builtin.assert:
+        that: _old_ca_endpoints | length == 0
+        fail_msg: "Still using an {{ old_ca_name }} certificate: {{ _old_ca_endpoints | join(', ') }}"
+        success_msg: "No reachable endpoint uses an {{ old_ca_name }} certificate."

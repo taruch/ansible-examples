@@ -14,6 +14,8 @@ and `requirements.yml`.
 | [`iis/`](./iis/) | Microsoft IIS (Windows) | PFX imported into `LocalMachine\My`, site rebound by thumbprint, no service restart |
 | [`tomcat_windows/`](./tomcat_windows/) | Apache Tomcat (Windows service) | Versioned `.p12` + targeted `server.xml` edit via `win_xml` + service restart (requires downtime) |
 | [`tomcat_linux/`](./tomcat_linux/) | Apache Tomcat (systemd) | Versioned `.p12` + targeted `server.xml` edit via `community.general.xml` + systemd restart (requires downtime) |
+| [`ca_trust_remediation/`](./ca_trust_remediation/) | RHEL hosts + any TLS endpoint | Blocklists the eMudhra CAs in the system and Java trust stores; checks which endpoints still serve an eMudhra certificate |
+| [`certbot_ca_migration/`](./certbot_ca_migration/) | Certbot hosts (any service) | Moves eMudhra-issued Certbot certificates to a new ACME CA in batches (preview with `--check`) and verifies the service serves the new cert |
 
 ## Conventions used across examples
 

@@ -1,0 +1,88 @@
+---
+# Stop RHEL hosts from trusting the eMudhra (emSign) CAs.
+#
+# Run with --check --diff first to see what would change (in AAP: job type "Check").
+#
+# System trust store: copying a CA certificate into /etc/pki/ca-trust/source/blocklist/ and
+# running update-ca-trust distrusts it everywhere that uses the system store: OpenSSL, curl,
+# Python, NSS and, on RHEL, the system Java cacerts. It also survives ca-certificates updates.
+#
+# Java truststores the system store doesn't manage (a JDK bundled with an application, or an
+# application's own truststore) need the CA removed by alias. Find the aliases with:
+#   keytool -list -keystore <path> -storepass <password> | grep -i emsign
+- name: CA trust | Distrust eMudhra CAs on RHEL
+  hosts: "{{ target_hosts | default('') }}"
+  become: true
+  gather_facts: false
+  vars:
+    # CA certificates to distrust, in files/distrust/. Add the compromised intermediates too.
+    distrust_certs:
+      - emsign-root-ca-g1.pem
+      - emsign-root-ca-g2.pem
+      - emsign-root-ca-c1.pem
+      - emsign-root-ca-c2.pem
+      - emsign-ecc-root-ca-g3.pem
+      - emsign-ecc-root-ca-c3.pem
+
+    # Name used to confirm nothing matching is still trusted afterwards
+    distrust_label: emSign
+
+    # Java truststores outside the system store, for example:
+    # java_truststores:
+    #   - path: /opt/app/jdk/lib/security/cacerts
+    #     password: changeit
+    #     aliases: ["emsignrootcag1 [jdk]", "emsigneccrootcag3 [jdk]"]
+    java_truststores: []
+
+  tasks:
+    - name: Add the CAs to the system blocklist
+      ansible.builtin.copy:
+        src: "distrust/{{ item }}"
+        dest: "/etc/pki/ca-trust/source/blocklist/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ distrust_certs }}"
+      notify: Rebuild the system trust store
+
+    - name: Rebuild the system trust store now
+      ansible.builtin.meta: flush_handlers
+
+    - name: Back up Java truststores
+      ansible.builtin.copy:
+        src: "{{ item.path }}"
+        dest: "{{ item.path }}.bak"
+        remote_src: true
+        force: false                # keep the first, pre-change backup
+        mode: preserve
+      loop: "{{ java_truststores }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Remove the CAs from Java truststores
+      community.general.java_cert:
+        keystore_path: "{{ item.0.path }}"
+        keystore_pass: "{{ item.0.password }}"
+        cert_alias: "{{ item.1 }}"
+        state: absent
+      loop: "{{ java_truststores | subelements('aliases') }}"
+      loop_control:
+        label: "{{ item.0.path }}: {{ item.1 }}"
+
+    - name: List the CAs the system still trusts
+      ansible.builtin.command: trust list --filter=ca-anchors
+      register: _anchors
+      changed_when: false
+      check_mode: false
+
+    - name: Confirm no eMudhra CA is still trusted
+      when: not ansible_check_mode
+      ansible.builtin.assert:
+        that: distrust_label not in _anchors.stdout
+        fail_msg: "{{ inventory_hostname }} still trusts a CA named {{ distrust_label }}."
+        success_msg: "{{ inventory_hostname }} no longer trusts any {{ distrust_label }} CA."
+
+  handlers:
+    - name: Rebuild the system trust store
+      ansible.builtin.command: update-ca-trust extract
+      changed_when: true

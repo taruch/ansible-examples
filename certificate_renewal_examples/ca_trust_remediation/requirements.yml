@@ -1,0 +1,4 @@
+---
+collections:
+  - name: community.general     # java_cert
+  - name: community.crypto      # get_certificate
